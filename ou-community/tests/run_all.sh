@@ -5,21 +5,23 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 C="$ROOT/ou-community/contract/v1.1"
-echo "== 1/5 交接包 03 原样回放（25 项，对照 05）"
+echo "== 1/6 交接包 03 原样回放（25 项，对照 05）"
 node "$C/03_沙箱回放_v1.1_20261206_1926_KST.cjs" > /tmp/ou_03.json
 python3 -I -c "import json,sys;a=json.load(open('/tmp/ou_03.json'))['results'];b=json.load(open(sys.argv[1]))['results'];assert a==b,'03 与 05 不一致';print('  通过',len(a),'项，与 05 一致')" "$C/05_回放实测_v1.1_20261206_1926_KST.json"
-echo "== 2/5 本模块复算 05（25 项回归）"
+echo "== 2/6 本模块复算 05（25 项回归）"
 node "$ROOT/ou-community/tests/regression-05.test.cjs" "$C"
-echo "== 3/5 核心验收 + Schema v1.1 校验"
+echo "== 3/6 核心验收 + Schema v1.1 校验"
 node "$ROOT/ou-community/tests/ou-core.test.cjs" "$C/02_Schema_v1.1_20261206_1926_KST.json" | python3 -I -c "import json,sys;d=json.load(sys.stdin);print('  通过',d['passed'],'项')"
-echo "== 4/5 同分支补验（决定一致性 + 原任务书五项）"
+echo "== 4/6 同分支补验（决定一致性 + 原任务书五项）"
 node "$ROOT/ou-community/tests/ou-core-v11b.test.cjs" "$C/02_Schema_v1.1_20261206_1926_KST.json" | python3 -I -c "import json,sys;d=json.load(sys.stdin);print('  通过',d['passed'],'项')"
+echo "== 5/6 门店与人员两项增补（三组验收；v1.2 候选 Schema）"
+node "$ROOT/ou-community/tests/ou-core-v12.test.cjs" | python3 -I -c "import json,sys;d=json.load(sys.stdin);print('  通过',d['passed'],'项')"
 if [ "${1:-}" = "--e2e" ]; then
   OUT="${2:-/tmp/ou_e2e}"
-  echo "== 5/5 五岗端到端（设备仿真）→ $OUT"
+  echo "== 6/6 五岗端到端（设备仿真）→ $OUT"
   python3 -I -m http.server 8765 --directory "$ROOT" >/tmp/ou_http.log 2>&1 & PID=$!
   trap 'kill $PID 2>/dev/null || true' EXIT; sleep 1
   python3 -I "$ROOT/ou-community/tests/e2e_five_roles.py" http://127.0.0.1:8765 "$OUT"
 else
-  echo "== 5/5 端到端：跳过（加 --e2e 运行）"
+  echo "== 6/6 端到端：跳过（加 --e2e 运行）"
 fi

@@ -100,6 +100,11 @@
         '<div class="ou-row"><label>价盘引用<input id="ou-ch-price" value="SIM-PRICE-NJ-01"></label><label>资源兑现凭证<input id="ou-ch-proof" value=""></label></div>' +
         '<button class="ou-btn" data-act="ch-save" id="ou-ch-save">登记触点</button>' +
         '<div class="ou-note">只记录触点、承诺与兑现；不代录消费者购买（POS 由区域销售运营导入）。</div>') +
+      chainCard(false) +
+      card('登记门店动作（同一门店×SKU×档期）', '<div class="ou-row"><label>步骤<select id="ou-st-step"><option value="order">下单</option><option value="arrival">到货</option><option value="shelf">上架陈列</option><option value="replenish">补货</option></select></label><label>订单号<input id="ou-st-order" value="SIM-PO-WSC-01"></label></div>' +
+        '<div class="ou-row"><label>数量<input id="ou-st-qty" type="number" value="24"></label><label>单位<input id="ou-st-unit" value="瓶"></label><label>发生时间（南京）<input id="ou-st-at" type="datetime-local" value="2026-11-29T10:00"></label></div>' +
+        '<label>原凭证引用（订单／签收单／陈列照片）<input id="ou-st-src" value="SIM-PO-VOUCHER-01"></label>' +
+        '<div class="ou-btns"><button class="ou-btn ghost" data-act="ch-store-step" id="ou-st-save">登记</button><button class="ou-btn ghost" data-act="ch-snapshot" id="ou-st-snapshot">引用巡店盘点快照（库存观察）</button></div>') +
       card('已落实触点', '<div id="ou-ch-list">' + (rows.map(function (e) {
         return '<div class="ou-line"><b>' + esc(e.context.channel) + '</b> → 履约 ' + esc(L(e.context.node)) + ' · 协议 ' + esc(e.payload.agreementRef || '待补') + ' · 价盘 ' + esc(e.payload.priceLadderRef || '待补') + ' · 兑现 ' + (e.payload.resourceProofRef ? esc(e.payload.resourceProofRef) : tag('待补', 'amber')) + '</div>';
       }).join('') || '<div class="ou-empty">尚未登记</div>') + '</div>');
@@ -127,12 +132,61 @@
       '<button class="ou-mini ghost" data-act="ops-c02" id="ou-ops-c02">注入：同一成交又被另一小区报</button><button class="ou-mini ghost" data-act="ops-xrefund" id="ou-ops-xrefund">注入：跨档退款 50（12-03 指回 S4）</button></div>') +
       card('小区归属与城市合计（本档 ' + esc(L(C.period)) + '）', posSummary(p) + nodeRows(p) + '<div class="ou-note">日合计 = 小区归属合计 = 城市合计；待归属余额单列，不猜测匹配。同一门店服务多个小区，城市只按原单行计一次。</div>', ' id="ou-pos-summary"') +
       (p.otherPeriods.length ? card('其他档期（按实际退款期冲减）', '<div id="ou-other-periods">' + p.otherPeriods.map(function (l) { return '<div class="ou-line">' + esc(l.period) + ' · ' + esc(l.day) + ' · ' + esc(l.key.replace('SIM-TX-', '')) + ' ' + yuan(l.amount) + (l.original ? ' → 指回原成交 ' + esc(l.original) + '（' + esc(l.originalPeriod) + ' ' + esc(l.originalDay) + '，归属 ' + esc(L(l.area)) + '）' : '') + '</div>'; }).join('') + '</div>') : '') +
-      deliveryCard() +
+      deliveryCard() + chainCard(true) + staffCard(true) +
       card('原单行（成交与退款）', p.lines.length ? '<table class="ou-tbl" id="ou-pos-table"><tr><th>交易键</th><th>有效日</th><th>渠道</th><th>归属</th><th>金额</th><th>核验</th></tr>' + lines + '</table>' + ful : '<div class="ou-empty">尚未导入</div>') +
       card('冲突与待核（' + cf.length + '）', '<div id="ou-conflicts">' + (cf.map(function (c) { return '<div class="ou-line">' + tag('待核', 'red') + ' ' + esc(c.key) + (c.kind === '归属冲突' ? '（归属冲突）：已接收 ' + esc(c.old) + '，新报 ' + esc(c.incoming) + '（金额只计一次，归属待核）' : '：已接收 ' + yuan(c.old) + '，新报 ' + yuan(c.incoming) + '（保留已接收值）') + '</div>'; }).join('') || '<div class="ou-empty">无</div>') + '</div>');
   }
 
   // ── ④ 财务：投入、漏损、可比基准与增量贡献 ────────────────────────────
+  var STEP_LABEL = { order: '下单', arrival: '到货', inventory: '库存观察', shelf: '上架陈列', replenish: '补货' };
+  var WHERE = { backroom: '后仓（货架缺货）', shelf: '货架', none: '无货' };
+  var STORE_MAP = { 'SIM-WSC': 'SH_GT_CVS_001' };  // 门店ID 映射（ASSUMPTION，主数据未接）
+  function chainCard(withVerify) {
+    var ch = ledger.storeChain(C);
+    var rows = ['order', 'arrival', 'inventory', 'shelf', 'replenish'].map(function (k) {
+      var st = ch.steps[k], e = st.last;
+      var t = st.state === 'verified' ? tag('已核', 'green') : st.state === 'claimed' ? tag('待核', 'amber') : tag('无记录', '');
+      var btn = withVerify && st.state === 'claimed' ? ' <button class="ou-mini" data-act="ops-store-verify" data-line="' + esc(e.sourceLine) + '">核实</button>' : '';
+      return '<tr data-step="' + k + '"><td>' + STEP_LABEL[k] + '</td><td>' + t + btn + '</td><td>' + (e ? esc((e.payload.quantity === null ? '' : e.payload.quantity + (e.payload.unit || '')) + (e.payload.location ? ' ' + (WHERE[e.payload.location] || e.payload.location) : '')) : '') + '</td><td class="ou-sub">' + (e ? esc(e.payload.sourceRef) : '') + '</td></tr>';
+    }).join('');
+    return card('门店链 · ' + esc(L('SIM-WSC')) + ' × ' + esc(L(C.sku)) + ' × ' + esc(L(C.period)),
+      '<table class="ou-tbl" id="ou-chain"><tr><th>步骤</th><th>状态</th><th>数量／位置</th><th>原凭证</th></tr>' + rows + '</table>' +
+      kv([['货在哪', ch.where ? esc(WHERE[ch.where] || ch.where) : 'UNKNOWN（无库存观察）', 'ou-chain-where'], ['已核实到', ch.verifiedUpTo ? STEP_LABEL[ch.verifiedUpTo] : '—', 'ou-chain-upto'],
+        ['下一步', esc(ch.next.what) + '｜' + esc(ch.next.role), 'ou-chain-next'], ['引用 POS 原行（本店本档）', ch.posLines.length + ' 行，净销 ' + yuan(ch.posNet), 'ou-chain-pos'],
+        ['进货／到货数量（不计净销）', ch.quantities.ordered + '／' + ch.quantities.arrived, 'ou-chain-qty']]) +
+      '<div class="ou-note">下单只证明已下单；有库存仍要看货在后仓还是已上架。库存观察可直接引用巡店盘点快照（有货、上架开关），不要求一线重填。</div>', ' id="ou-chain-card"');
+  }
+  function staffCard(withForm) {
+    var sv = ledger.staffView(C.task);
+    var ppl = sv.people.map(function (x) { return '<div class="ou-line">' + esc(x.person) + ' · ' + x.shifts.length + ' 人次 · ' + (x.hoursKnown ? x.hours + ' 小时' : '已知 ' + x.hours + ' 小时（有班次缺工时）') + ' · 本人交付：' + esc(x.delivery) + '</div>'; }).join('');
+    var ov = sv.overlaps.map(function (o) { return '<div class="ou-line">' + tag('待核', 'red') + ' ' + esc(o.person) + ' 班次 ' + esc(o.shift) + ' 与 ' + esc(o.overlapsWith) + ' 时段重叠，不重复累计</div>'; }).join('');
+    var form = withForm ? '<div class="ou-row"><label>人员<select id="ou-sh-person">' + ledger.assigneesOf(C.task).map(function (p) { return '<option>' + esc(p) + '</option>'; }).join('') + '</select></label><label>活动／班次编号<input id="ou-sh-ref" value="SH-BA01-1201"></label></div>' +
+      '<div class="ou-row"><label>进店（南京时间）<input id="ou-sh-start" type="datetime-local" value="2026-12-01T10:00"></label><label>离店<input id="ou-sh-end" type="datetime-local" value="2026-12-01T13:00"></label></div>' +
+      '<label>原记录引用（班次表／活动签到）<input id="ou-sh-src" value="SIM-SHIFT-SHEET"></label><button class="ou-btn ghost" data-act="ops-shift" id="ou-sh-save">登记班次</button>' : '';
+    return card('实际用人 · 原任务 ' + esc(C.task), kv([['员工数', String(sv.employees), 'ou-staff-emp'], ['人次', String(sv.visits), 'ou-staff-visits'], ['实际工时', sv.hours === null ? '已知 ' + sv.knownHours + ' 小时（待核）' : sv.hours + ' 小时', 'ou-staff-hours']]) +
+      '<div id="ou-staff-people">' + ppl + '</div><div id="ou-staff-overlaps">' + ov + '</div>' + form +
+      '<div class="ou-note">按原任务与人员编号汇总；同一人多项交付只算一名员工；同一工作时段不重复累计。</div>', ' id="ou-staff-card"');
+  }
+  function laborCard(withForm) {
+    var lv = ledger.laborView(C);
+    var body = lv.map(function (x) { return kv([['人工费用行', esc(x.line)], ['处理', esc(x.state), 'ou-labor-state'], ['计入投入', yuan(x.counted), 'ou-labor-counted']]) +
+      '<div class="ou-sub" id="ou-labor-history">' + x.history.map(function (h) { return 'v' + h.version + ' ' + h.treatment + (h.amount === null ? '' : ' ' + yuan(h.amount)) + (h.reason ? '（' + esc(h.reason) + '）' : ''); }).join(' → ') + '</div>'; }).join('') || '<div class="ou-empty">尚未登记人工费用处理</div>';
+    var form = withForm ? '<div class="ou-btns"><button class="ou-mini ghost" data-act="fin-labor-included" id="ou-labor-included">登记：外包费已含人工（COST-SHOPPER）</button></div>' +
+      '<div class="ou-row"><label>独立人工费（元）<input id="ou-labor-amount" type="number" value="120"></label><label>更正原因<input id="ou-labor-reason" value="外包合同不含驻店人工，另有劳务费凭证"></label></div>' +
+      '<div class="ou-btns"><button class="ou-mini ghost" data-act="fin-labor-separate" id="ou-labor-separate">更正为另行发生（凭证待核）</button><button class="ou-mini" data-act="fin-labor-verify" id="ou-labor-verify">核验劳务费凭证</button></div>' : '';
+    return card('人力成本（引用原费用凭证）', body + form + '<div class="ou-note">已包含：只展示人数与工时，不另计；另行发生：须有已核凭证才计入，且只计一次；更正保留原记录与原因。</div>', ' id="ou-labor-card"');
+  }
+  function candidateCard() {
+    var nc = ledger.nextCandidate(Object.assign({}, C, { at: Core.nowIso() })), cv = view();
+    var pend = cv.assessment.missingItems.concat(nc.staff.pending).concat(nc.staff.overlaps.map(function (o) { return { what: o.person + ' 班次 ' + o.shift + ' 时段重叠', role: '区域销售运营' }; }));
+    return card('门店可购与实际用人 · 下一档候选', kv([
+      ['门店缺口', nc.store.next.what.indexOf('维持陈列') === 0 ? '无（已核实到上架陈列）' : esc(nc.store.next.what) + '｜' + esc(nc.store.next.role), 'ou-cand-store'],
+      ['货在哪', nc.store.where ? esc(WHERE[nc.store.where]) : 'UNKNOWN', 'ou-cand-where'],
+      ['实际用人', nc.staff.employees + ' 名员工 · ' + nc.staff.visits + ' 人次 · ' + (nc.staff.hours === null ? '已知 ' + nc.staff.knownHours : nc.staff.hours) + ' 小时', 'ou-cand-staff'],
+      ['已核成本', yuan(cv.finance.cost) + (nc.labor.length ? '（人工：' + esc(nc.labor.map(function (x) { return x.state; }).join('、')) + '）' : ''), 'ou-cand-cost']
+    ]) + '<div class="ou-missing" id="ou-cand-pending">' + (pend.length ? pend.map(function (m) { return '<div>待核：' + esc(m.what) + ' → <b>' + esc(m.role) + '</b></div>'; }).join('') : '<div>无待核项</div>') + '</div>' +
+      '<div class="ou-notice amber" id="ou-cand-action">候选动作：' + esc(Core.ACTION_LABEL[nc.action]) + ' — ' + esc(nc.text) + '</div>', ' id="ou-cand-card"');
+  }
   function nodeRows(p) {
     var n = p.nodes || {};
     return Object.keys(n).map(function (k) {
@@ -168,7 +222,7 @@
         ['双基准', a.double, 'ou-double']
       ]) + '<div class="ou-notice ' + (a.notice.indexOf('暂缓') === 0 ? 'amber' : '') + '" id="ou-fin-notice">' + esc(a.notice) + '</div>' + missingList(a)) +
       card('逐项撤证（演示缺件定位）', '<div class="ou-btns"><button class="ou-mini ghost" data-act="fin-drop-cost" id="ou-drop-cost">撤投入原件</button><button class="ou-mini ghost" data-act="fin-drop-loss" id="ou-drop-loss">撤漏损原件</button><button class="ou-mini ghost" data-act="fin-drop-base" id="ou-drop-base">撤可比基准 W2</button><button class="ou-mini" data-act="fin-restore" id="ou-fin-restore">补回原件</button></div><div class="ou-note">撤证写新版本（previousRef 指回原行），历史保留。</div>') +
-      card('原件与版本', costRows + baseRows || '<div class="ou-empty">尚未登记</div>') + allocCard() + trailCard() +
+      card('原件与版本', costRows + baseRows || '<div class="ou-empty">尚未登记</div>') + allocCard() + laborCard(true) + trailCard() +
       card('预算回执通道测试', '<button class="ou-mini ghost" data-act="fin-fake-receipt" id="ou-fake-receipt">测试：业务端冒写预算回执</button><div class="ou-note">只有经认证的预算端通道（SIM-BUDGET）能写回执。</div>');
   }
   function missingList(a) {
@@ -218,7 +272,7 @@
         '<br><span class="ou-sub">当时系统建议：' + esc(h.suggestion ? h.suggestion.notice + '（净贡献 ' + h.suggestion.gain.map(signed).join('／') + '，' + h.suggestion.at.slice(5, 16).replace('T', ' ') + '）' : '无') + '</span>' +
         '<br><span class="ou-sub">理由：' + esc(h.reason) + '</span><br><span class="ou-sub">依据：' + esc(h.basisRefs.join('、') || '无') + ' · 版本：' + h.versions.map(function (v) { return 'v' + v.version + ' ' + v.state; }).join(' → ') + '</span></div>';
     }).join('') || '<div class="ou-empty">尚无决定</div>') + '</div>');
-    return first + form + list + trailCard();
+    return first + candidateCard() + form + list + chainCard(false) + staffCard(false) + laborCard(false) + trailCard();
   }
 
   function booksCard() {
@@ -331,6 +385,35 @@
       var r = [w('SHARED-DISPLAY-WSC', null, 300, null), w('ALLOC-WSC-C01', 'NJ-C01', 120, 'SHARED-DISPLAY-WSC'), w('ALLOC-WSC-C02', 'NJ-C02', 90, 'SHARED-DISPLAY-WSC')];
       say(r.every(function (x) { return x.ok; }) ? 'ok' : 'warn', '共享陈列费样例：' + r.map(function (x) { return x.result; }).join('／'));
     },
+    'ch-store-step': function () {
+      var stp = val('ou-st-step'), n = seq('ST'), at = val('ou-st-at');
+      var line = ({ order: 'PO-', arrival: 'ARR-', shelf: 'SHELF-', replenish: 'REP-' })[stp] + (val('ou-st-order') || n);
+      var loc = stp === 'shelf' ? 'shelf' : stp === 'replenish' ? 'shelf' : null;
+      report(ledger.write(sess(), Core.makeEvent({ id: 'SIM-' + n, sourceSystem: 'SIM-STORE', sourceLine: line, eventType: 'storeStep', context: ctx({ community: C.community }), actorRole: App.session.role, actorPerson: App.session.person,
+        observedAt: at ? at + ':00+08:00' : stamp(), payload: { step: stp, orderRef: val('ou-st-order') || null, quantity: num('ou-st-qty'), unit: val('ou-st-unit') || null, location: loc, sourceRef: val('ou-st-src') || '（未填）' } })), '已登记' + STEP_LABEL[stp] + '：' + line);
+    },
+    'ch-snapshot': function () {
+      var rows = []; try { rows = JSON.parse(store.get('inf_cb_mock_inventory') || '[]'); } catch (e) {}
+      var sid = STORE_MAP['SIM-WSC'], hit = rows.filter(function (r) { return r.scope && r.scope.store === sid && r.sku === C.sku; }).sort(function (a, b) { return String(b.ts).localeCompare(String(a.ts)); })[0];
+      if (!hit) { say('warn', '本机没有 ' + sid + ' × ' + C.sku + ' 的巡店盘点快照（INF-XD 上报的是演示 SKU 名，SKU 主数据映射缺接口）'); return; }
+      var loc = Core.locationFromSnapshot(hit.switches), n = seq('INV'), ref = (hit.source_ref && (hit.source_ref.submission_id || hit.source_ref.raw_ref)) || hit.ts;
+      report(ledger.write(sess(), Core.makeEvent({ id: 'SIM-' + n, sourceSystem: 'SIM-STORE', sourceLine: 'INV-' + ref, eventType: 'storeStep', context: ctx(), actorRole: App.session.role, actorPerson: App.session.person, observedAt: hit.ts,
+        payload: { step: 'inventory', orderRef: null, quantity: null, unit: null, location: loc, sourceRef: 'inventory_snapshot:' + ref } })), '已引用巡店盘点快照 ' + ref + '：' + (loc ? WHERE[loc] : 'UNKNOWN（未采集）'));
+    },
+    'ops-store-verify': function (el) {
+      var line = el.getAttribute('data-line'), cur = ledger.current('SIM-STORE', line, 'storeStep'), n = Core.clone(cur);
+      n.version = cur.version + 1; n.previousRef = cur.id; n.id = cur.id + '-v' + n.version; n.actorRole = '区域销售运营'; n.actorPerson = App.session.person; n.submittedAt = null; n.receivedAt = null;
+      n.evidence = [{ evidenceId: 'SIM-EVID-STORE', sourceSystem: 'SIM-OPSV', reference: cur.payload.sourceRef, objectId: line, window: C.period, asOf: stamp(), ownerRole: '区域销售运营', access: 'read', version: String(n.version), verifier: App.session.person }];
+      report(ledger.write(sess(), n), '已核实门店' + STEP_LABEL[cur.payload.step] + '：' + line);
+    },
+    'ops-shift': function () {
+      var ref = val('ou-sh-ref'), st0 = val('ou-sh-start'), en = val('ou-sh-end');
+      report(ledger.write(sess(), Core.makeEvent({ id: 'SIM-' + ref, sourceSystem: 'SIM-SHIFT', sourceLine: ref, eventType: 'staffing', context: ctx(), actorRole: '区域销售运营', actorPerson: App.session.person, observedAt: stamp(),
+        payload: { personRef: val('ou-sh-person'), shiftRef: ref, activityRef: null, start: st0 + ':00+08:00', end: en ? en + ':00+08:00' : null, deliveryRef: null, sourceRef: (val('ou-sh-src') || 'SIM-SHIFT-SHEET') + '#' + ref } })), '已登记班次 ' + ref);
+    },
+    'fin-labor-included': function () { report(laborWrite({ amount: null, laborTreatment: 'included', includedIn: 'COST-SHOPPER（外包促销服务费）', revisionReason: null }, true), '已登记：外包费已含人工'); },
+    'fin-labor-separate': function () { report(laborWrite({ amount: num('ou-labor-amount'), laborTreatment: 'separate', includedIn: null, revisionReason: val('ou-labor-reason') || null }, false), '已更正为另行发生，凭证待核（原记录保留）'); },
+    'fin-labor-verify': function () { var cur = ledger.current('SIM-FIN', 'LABOR-WSC', 'cost'); if (!cur) { say('err', '尚未登记人工费用'); return; } report(laborWrite({ amount: cur.payload.amount, laborTreatment: cur.payload.laborTreatment, includedIn: cur.payload.includedIn, revisionReason: '劳务费凭证已核' }, true), '劳务费凭证已核'); },
     'ops-verify': function (el) { verdict(el.getAttribute('data-key'), 'verified'); },
     'ops-return': function (el) { verdict(el.getAttribute('data-key'), 'returned'); },
     'fin-save': function () {
@@ -374,6 +457,12 @@
       version: (ledger.current('SIM-OPSV', 'VER-' + key, 'delivery') || { version: 0 }).version + 1, previousRef: (ledger.current('SIM-OPSV', 'VER-' + key, 'delivery') || {}).id || null,
       evidence: v === 'verified' ? [{ evidenceId: 'SIM-EVID-POS', sourceSystem: 'SIM-POS', reference: key, objectId: key, window: C.period, asOf: stamp(), ownerRole: '区域销售运营', access: 'read', version: '1', verifier: App.session.person }] : [],
       payload: { taskRef: C.task, personRef: App.session.person, orderRef: key, verdict: v } })), (v === 'verified' ? '已核对 ' : '已退回补证 ') + key);
+  }
+  function laborWrite(extra, verified) {
+    var cur = ledger.current('SIM-FIN', 'LABOR-WSC', 'cost'), ver = cur ? cur.version + 1 : 1, n = seq('LAB');
+    return ledger.write(sess(), Core.makeEvent({ id: 'SIM-LABOR-WSC-v' + ver + '-' + n, version: ver, previousRef: cur ? cur.id : null, sourceSystem: 'SIM-FIN', sourceLine: 'LABOR-WSC', eventType: 'cost', context: ctx(), actorRole: '财务', actorPerson: App.session.person, observedAt: stamp(),
+      evidence: verified ? [{ evidenceId: 'SIM-EVID-COST', sourceSystem: 'SIM-FIN', reference: 'LABOR-WSC', objectId: 'LABOR-WSC', window: C.period, asOf: stamp(), ownerRole: '财务', access: 'read', version: String(ver), verifier: App.session.person }] : [],
+      payload: Object.assign({ costLine: 'LABOR-WSC', category: 'shopper', allocationRef: null }, extra) }));
   }
   // 财务写：首次为 v1；传函数时在最新版本上修订
   function finWrite(line, type, payloadOrFn) {

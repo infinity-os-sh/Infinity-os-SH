@@ -240,6 +240,65 @@ with sync_playwright() as p:
     events = page.evaluate("() => OUApp.ledger.state.events")
     (OUT / 'ledger_events.json').write_text(json.dumps(events, ensure_ascii=False, indent=1), encoding='utf-8')
 
+    # ══ 门店与人员两项增补：三组验收（从原小区投资页操作） ══
+    # INF-XD／ICA 上报的巡店盘点快照（CloudBase mock，本机）：有货 ON、上架 OFF —— 直接引用，不要求一线重填
+    page.evaluate("""() => localStorage.setItem('inf_cb_mock_inventory', JSON.stringify([{sku:'NJ-01',scope:{store:'SH_GT_CVS_001'},switches:{on_shelf:false,oos_flag:false,display_rate:false},ts:'2026-12-01T09:30:00+08:00',source_ref:{source:'sales_rep_input',submission_id:'SIM-SUB-01',raw_ref:'inf_cb_mock_inventory#0',app:'ica-v35'},reporter:{user_id:'E_SIM-BA-01',role:'ICA'}}]))""")
+    relogin(page, 'SIM-CH-01')
+    chain = lambda: {k: text(page, '#ou-chain-' + k) for k in ['where', 'next', 'pos']}
+    page.locator('#ou-st-step').select_option('order'); page.locator('#ou-st-save').click()
+    c1 = chain()
+    rec('①-1 只有下单凭证：到货待核，下一步补到货凭证；引用 POS 6 行净销 1800', {'where': 'UNKNOWN（无库存观察）', 'next': '补到货凭证（实际到货待核）｜渠道负责人', 'pos': '6 行，净销 ¥1,800'}, c1)
+    rec('①-1 到货一行显示无记录', True, '无记录' in text(page, '#ou-chain tr[data-step="arrival"]'))
+    shot(page, 'iphone_store_1_order_only')
+    page.locator('#ou-st-step').select_option('arrival'); page.locator('#ou-st-at').fill('2026-11-30T15:00'); page.locator('#ou-st-src').fill('SIM-RECEIPT-WSC-01'); page.locator('#ou-st-save').click()
+    page.locator('#ou-st-snapshot').click()
+    rec('①-2 引用巡店快照：货在后仓', True, msg(page).startswith('已引用巡店盘点快照 SIM-SUB-01：后仓'))
+    relogin(page, 'SIM-OPS-01')
+    for ln in ['PO-SIM-PO-WSC-01', 'ARR-SIM-PO-WSC-01']:
+        page.locator(f'#ou-chain [data-act="ops-store-verify"][data-line="{ln}"]').click()
+    c2 = chain()
+    rec('①-2 到货已核＋货在后仓、货架缺货：下一步指向上架；净销不变', {'where': '后仓（货架缺货）', 'next': '上架（货在后仓、货架缺货）｜渠道负责人', 'pos': '6 行，净销 ¥1,800'}, c2)
+    shot(page, 'iphone_store_2_backroom_next_shelf')
+    relogin(page, 'SIM-CH-01')
+    page.locator('#ou-st-step').select_option('shelf'); page.locator('#ou-st-at').fill('2026-12-01T11:00'); page.locator('#ou-st-qty').fill('12'); page.locator('#ou-st-src').fill('SIM-PHOTO-SHELF-01'); page.locator('#ou-st-save').click()
+    rec('①-3 补上架凭证：位置更新为货架，待核实上架', {'where': '货架', 'next': '核实上架凭证｜区域销售运营', 'pos': '6 行，净销 ¥1,800'}, chain())
+    relogin(page, 'SIM-OPS-01')
+    page.locator('#ou-chain [data-act="ops-store-verify"][data-line="SHELF-SIM-PO-WSC-01"]').click()
+    rec('①-3 上架已核：已核实到上架陈列；三次都是同一组 POS 原行，净销不增；进货／到货数量不计净销', ('上架陈列', '维持陈列，看动销｜美顾', '6 行，净销 ¥1,800', '24／24', '¥1,800'),
+        (text(page, '#ou-chain-upto'), text(page, '#ou-chain-next'), text(page, '#ou-chain-pos'), text(page, '#ou-chain-qty'), text(page, '#ou-city')))
+    shot(page, 'iphone_store_3_shelf_verified')
+    # ② 人员：两场＋一场，重复提交，时段重叠
+    def shift(person, ref, start, end):
+        page.locator('#ou-sh-person').select_option(person); page.locator('#ou-sh-ref').fill(ref)
+        page.locator('#ou-sh-start').fill(start); page.locator('#ou-sh-end').fill(end); page.locator('#ou-sh-save').click()
+        return msg(page)
+    shift('SIM-BA-01', 'SH-BA01-1201', '2026-12-01T10:00', '2026-12-01T13:00')
+    shift('SIM-BA-01', 'SH-BA01-1202', '2026-12-02T10:00', '2026-12-02T13:00')
+    shift('SIM-BA-02', 'SH-BA02-1202', '2026-12-02T14:00', '2026-12-02T18:00')
+    staff = lambda: (text(page, '#ou-staff-emp'), text(page, '#ou-staff-visits'), text(page, '#ou-staff-hours'))
+    rec('②-1 2 名员工、3 人次、10 小时', ('2', '3', '10 小时'), staff())
+    rec('②-2 重复提交同一班次：判重复，不增', ('重复：同一来源行已收过，不重复入账', ('2', '3', '10 小时')), (shift('SIM-BA-01', 'SH-BA01-1202', '2026-12-02T10:00', '2026-12-02T13:00'), staff()))
+    shift('SIM-BA-01', 'SH-BA01-1202-DUP', '2026-12-02T11:00', '2026-12-02T12:30')
+    rec('②-3 同一时段另报：不增人数、人次、工时，列为待核', (('2', '3', '10 小时'), True), (staff(), '时段重叠，不重复累计' in text(page, '#ou-staff-overlaps')))
+    shot(page, 'iphone_staff_2_people_3_visits')
+    relogin(page, 'SIM-FIN-01')
+    page.locator('#ou-labor-included').click()
+    rec('②-4 外包费已含人工：投入仍 ¥180，人工不另计', ('已包含（COST-SHOPPER（外包促销服务费））', '¥0', '¥180'), (text(page, '#ou-labor-state'), text(page, '#ou-labor-counted'), text(page, '#ou-fin-cost')))
+    page.locator('#ou-labor-separate').click()
+    rec('②-5 更正为另行发生但凭证未核：不新增，列待核', ('另行发生（凭证待核）', '¥180', True), (text(page, '#ou-labor-state'), text(page, '#ou-fin-cost'), '人工费用 LABOR-WSC 是否计入（凭证待核）' in text(page, '#ou-missing')))
+    page.locator('#ou-labor-verify').click()
+    rec('②-6 独立已核凭证：只新增 120 一次（¥300）；更正保留原记录与原因', ('另行发生（已核）', '¥120', '¥300', True),
+        (text(page, '#ou-labor-state'), text(page, '#ou-labor-counted'), text(page, '#ou-fin-cost'), 'v1 included → v2 separate ¥120（外包合同不含驻店人工，另有劳务费凭证） → v3 separate ¥120（劳务费凭证已核）' in text(page, '#ou-labor-history')))
+    shot(page, 'iphone_labor_correction')
+    # ③ 主管入口
+    relogin(page, 'SIM-M')
+    rec('③ 城市经理从原小区投资页看到门店缺口、实际用人、已核成本、待核项和候选动作',
+        ('无（已核实到上架陈列）', '货架', '2 名员工 · 3 人次 · 10 小时', '¥300（人工：另行发生（已核））', True, '候选动作：先补证 — 先核实际用人与人工费用，再定追加'),
+        (text(page, '#ou-cand-store'), text(page, '#ou-cand-where'), text(page, '#ou-cand-staff'), text(page, '#ou-cand-cost'), '时段重叠 → 区域销售运营' in text(page, '#ou-cand-pending'), text(page, '#ou-cand-action')))
+    rec('③ 原交易去重、决定历史仍可追溯', ('¥1,800', True), (text(page, '#ou-cm-city'), '当时系统建议：暂缓追加｜跨线或保本' in text(page, '#ou-cm-decisions')))
+    shot(page, 'iphone_city_manager_store_staff_candidate')
+    (OUT / 'ledger_events.json').write_text(json.dumps(page.evaluate("() => OUApp.ledger.state.events"), ensure_ascii=False, indent=1), encoding='utf-8')
+
     # ── iPad 竖／横：美顾（原 ICA）与城市经理，各看首屏、详情展开、证据提交、角色切换 ──
     state = phone.storage_state()
     for dev in ['iPad Pro 11', 'iPad Pro 11 landscape']:

@@ -26,10 +26,11 @@
   };
 
   // 岗位可写的事件类型（写入网关按登录岗位校验）
+  // storeStep / staffing 及 cost 的人工字段为 v1.2 候选差量（见 contract/v1.2-candidate/）
   var WRITE_RIGHTS = {
-    '美顾': ['experience', 'delivery'],
-    '渠道负责人': ['channel'],
-    '区域销售运营': ['pos', 'delivery', 'baseline'],
+    '美顾': ['experience', 'delivery', 'storeStep'],
+    '渠道负责人': ['channel', 'storeStep'],
+    '区域销售运营': ['pos', 'delivery', 'baseline', 'storeStep', 'staffing'],
     '财务': ['cost', 'baseline'],
     '城市经理': ['decision'],
     '预算端': ['budgetReceipt'],
@@ -225,6 +226,7 @@
         if (!t) return reject('原任务不存在');
         if (assigneesOf(event.context.task).indexOf(s.person) < 0) return reject('非本人任务');
         if (event.eventType === 'delivery' && event.payload.verdict !== 'submitted') return reject('美顾只能提交交付，不能核验');
+        if (event.eventType === 'storeStep' && event.payload.step !== 'inventory') return reject('美顾只能记录库存观察');
       }
       if (event.actorPerson !== s.person || event.actorRole !== s.role) return reject('事件署名与登录身份不一致');
       var ref = refOf(event), dup = st.events.find(function (e) { return refOf(e) === ref; });
@@ -306,7 +308,17 @@
     function financeInputs(ctx) {
       var costs = latest(function (e) { return e.eventType === 'cost' && e.context.task === ctx.task && e.context.period === ctx.period && e.context.community === ctx.community; });
       var base = latest(function (e) { return e.eventType === 'baseline' && e.context.task === ctx.task && e.context.period === ctx.period; }).sort(function (a, b) { return a.payload.windowRef < b.payload.windowRef ? -1 : 1; });
-      var cost = costs.length ? costs.reduce(function (a, e) { return a === null || e.payload.amount === null ? null : a + e.payload.amount; }, 0) : null;
+      var laborPending = [];
+      var cost = costs.length ? costs.reduce(function (a, e) {
+        var t = e.payload.laborTreatment;
+        if (t !== undefined) {  // 人工行：已包含不另计；另行发生须有已核凭证；其余待核
+          var ok = (e.evidence || []).some(function (v) { return v.access === 'read' && v.verifier; });
+          if (t === 'separate' && ok && e.payload.amount !== null) return a === null ? null : a + e.payload.amount;
+          if (t !== 'included') laborPending.push({ what: '人工费用 ' + e.payload.costLine + ' 是否计入（凭证待核）', role: '财务核验岗' });
+          return a;
+        }
+        return a === null || e.payload.amount === null ? null : a + e.payload.amount;
+      }, 0) : null;
       var losses = base.map(function (e) { return e.payload.leakage; });
       var loss = losses.length && losses.every(function (l) { return l !== null && l === losses[0]; }) ? losses[0] : null;
       var quality = 'ok';
@@ -316,7 +328,7 @@
         if (e.payload.comparison === 'unknown' || e.payload.netSales === null) { if (quality === 'ok') quality = '原件缺失'; return null; }
         return e.payload.netSales;
       });
-      return { costs: costs, baselines: base, cost: cost, loss: loss, windows: windows, quality: quality };
+      return { costs: costs, baselines: base, cost: cost, loss: loss, windows: windows, quality: quality, laborPending: laborPending };
     }
 
     // 城市经理第一屏：目标、已投、已核结果、建议及依据
@@ -327,6 +339,7 @@
       var unverified = pos.lines.filter(function (l) { return l.kind === 'sale' && verified[l.key] !== 'verified'; });
       var fi = financeInputs(ctx);
       var a = assess(pos.areas.matched || 0, fi.cost, fi.loss, fi.windows.length ? fi.windows : [null], fi.quality);
+      fi.laborPending.forEach(function (m) { a.missingItems.push(m); });
       if (unverified.length) {
         a.missingItems.push({ what: '订单、履约与小区归属核对（' + unverified.length + ' 行未核）', role: '区域销售运营' });
         if (a.notice.indexOf('暂缓追加') !== 0) a.notice = '暂缓追加｜订单、履约与小区归属核对｜区域销售运营';
@@ -363,6 +376,81 @@
       if (!r.ok) return { ok: false, reason: r.reason };
       audit({ kind: 'SIGNED', by: s.person, role: s.role, ref: refOf(r.event), type: 'decision', reason: '模拟经营签认（不触发授权与支付）' }); persist();
       return { ok: true, reason: '模拟经营签认', approved: true, released: false, event: r.event };
+    }
+
+    // ── 门店链：下单 → 到货 → 库存观察 → 上架陈列 → 补货，挂回同一门店×SKU×档期 ──
+    // 进货与库存数量不计为消费者净销；净销只从 POS 原行来
+    var STEPS = ['order', 'arrival', 'inventory', 'shelf', 'replenish'];
+    var STEP_LABEL = { order: '下单', arrival: '到货', inventory: '库存观察', shelf: '上架陈列', replenish: '补货' };
+    function isVerified(e) { return (e.evidence || []).some(function (v) { return v.access === 'read' && v.verifier && v.ownerRole === '区域销售运营'; }); }
+    function storeChain(ctx) {
+      var rows = latest(function (e) { return e.eventType === 'storeStep' && e.context.node === ctx.node && e.context.sku === ctx.sku && e.context.period === ctx.period; })
+        .sort(function (a, b) { return Date.parse(a.observedAt || a.receivedAt) - Date.parse(b.observedAt || b.receivedAt); });
+      var by = {}; STEPS.forEach(function (k) { by[k] = rows.filter(function (e) { return e.payload.step === k; }); });
+      function stepState(k) { var r = by[k]; if (!r.length) return { state: 'none', label: '无记录' }; var last = r[r.length - 1]; return { state: isVerified(last) ? 'verified' : 'claimed', label: isVerified(last) ? '已核' : '待核', last: last }; }
+      var steps = {}; STEPS.forEach(function (k) { steps[k] = stepState(k); });
+      var inv = steps.inventory.last, shelf = steps.shelf.last;
+      var shelfAfterInv = shelf && (!inv || Date.parse(shelf.observedAt) >= Date.parse(inv.observedAt));
+      var where = shelfAfterInv ? 'shelf' : inv ? inv.payload.location : null;
+      var next;
+      if (steps.order.state === 'none') next = { what: '下单', role: '渠道负责人' };
+      else if (steps.arrival.state === 'none') next = { what: '补到货凭证（实际到货待核）', role: '渠道负责人' };
+      else if (steps.arrival.state === 'claimed') next = { what: '核实到货', role: '区域销售运营' };
+      else if (!where) next = { what: '库存观察（货在后仓还是货架）', role: '美顾' };
+      else if (where === 'backroom') next = { what: '上架（货在后仓、货架缺货）', role: '渠道负责人' };
+      else if (where === 'none') next = { what: '补货', role: '渠道负责人' };
+      else if (steps.shelf.state === 'claimed') next = { what: '核实上架凭证', role: '区域销售运营' };
+      else next = { what: '维持陈列，看动销', role: '美顾' };
+      var reached = null; STEPS.forEach(function (k) { if (steps[k].state === 'verified') reached = k; });
+      var pos = projectPOS(st.events);
+      var posLines = pos.lines.filter(function (l) { return l.node === ctx.node && l.period === ctx.period; });
+      return { steps: steps, rows: rows, where: where, next: next, verifiedUpTo: reached, posLines: posLines.map(function (l) { return l.key; }), posNet: posLines.reduce(function (a, l) { return a + l.amount; }, 0),
+        quantities: { ordered: by.order.reduce(function (a, e) { return a + (e.payload.quantity || 0); }, 0), arrived: by.arrival.reduce(function (a, e) { return a + (e.payload.quantity || 0); }, 0) } };
+    }
+
+    // ── 实际用人：员工数、人次、工时（同人同时段只计一次）与本人交付 ──
+    function staffView(taskId) {
+      var rows = latest(function (e) { return e.eventType === 'staffing' && e.context.task === taskId; })
+        .sort(function (a, b) { return Date.parse(a.payload.start) - Date.parse(b.payload.start) || st.events.indexOf(a) - st.events.indexOf(b); });
+      var per = {}, overlaps = [], pending = [];
+      rows.forEach(function (e) {
+        var p = e.payload, s0 = Date.parse(p.start), e0 = p.end ? Date.parse(p.end) : null;
+        var me = per[p.personRef] || (per[p.personRef] = { person: p.personRef, shifts: [], hours: 0, hoursKnown: true });
+        var clash = me.shifts.find(function (x) { return x.end !== null && e0 !== null ? s0 < x.end && e0 > x.start : x.start === s0; });
+        if (clash) { overlaps.push({ person: p.personRef, shift: p.shiftRef, overlapsWith: clash.ref, state: '待核：同一工作时段重复' }); return; }
+        me.shifts.push({ ref: p.shiftRef, start: s0, end: e0, activity: p.activityRef });
+        if (e0 === null) { me.hoursKnown = false; pending.push({ what: p.personRef + ' 班次 ' + p.shiftRef + ' 缺离店时间（工时）', role: '区域销售运营' }); }
+        else me.hours += (e0 - s0) / 3600000;
+      });
+      var people = Object.keys(per).map(function (k) { return per[k]; });
+      var dv = deliveryView(taskId);
+      people.forEach(function (x) { var d = dv.find(function (y) { return y.person === x.person; }); x.delivery = d ? d.verdict : '无交付记录'; x.hours = Math.round(x.hours * 100) / 100; });
+      return { employees: people.length, visits: people.reduce(function (a, x) { return a + x.shifts.length; }, 0),
+        hours: people.every(function (x) { return x.hoursKnown; }) ? Math.round(people.reduce(function (a, x) { return a + x.hours; }, 0) * 100) / 100 : null,
+        knownHours: Math.round(people.reduce(function (a, x) { return a + x.hours; }, 0) * 100) / 100, people: people, overlaps: overlaps, pending: pending };
+    }
+
+    // ── 人力成本：已包含（只展示人数工时）／另行发生（须有已核凭证才计入，只计一次）／待核 ──
+    function laborView(ctx) {
+      var rows = latest(function (e) { return e.eventType === 'cost' && e.payload.laborTreatment !== undefined && e.context.task === ctx.task && e.context.period === ctx.period && e.context.community === ctx.community; });
+      return rows.map(function (e) {
+        var t = e.payload.laborTreatment, ok = (e.evidence || []).some(function (v) { return v.access === 'read' && v.verifier; });
+        var counted = t === 'separate' && ok && e.payload.amount !== null ? e.payload.amount : 0;
+        var state = t === 'included' ? '已包含（' + (e.payload.includedIn || '外包费') + '）' : t === 'separate' ? (ok && e.payload.amount !== null ? '另行发生（已核）' : '另行发生（凭证待核）') : '待核';
+        var history = st.events.filter(function (x) { return x.eventType === 'cost' && x.sourceLine === e.sourceLine; }).sort(function (a, b) { return a.version - b.version; })
+          .map(function (x) { return { version: x.version, treatment: x.payload.laborTreatment, amount: x.payload.amount, reason: x.payload.revisionReason || null }; });
+        return { line: e.payload.costLine, treatment: t, state: state, counted: counted, amount: e.payload.amount, history: history, pending: counted === 0 && t !== 'included' };
+      });
+    }
+
+    // ── 下一档候选动作（门店 → 人员 → 贡献，按优先顺序；规则为配置，ASSUMPTION）──
+    function nextCandidate(ctx) {
+      var ch = storeChain(ctx), sv = staffView(ctx.task), lv = laborView(ctx), a = cityView(ctx).assessment;
+      var why = [];
+      if (ch.next.what.indexOf('维持陈列') !== 0) { why.push('门店：' + ch.next.what + '｜' + ch.next.role); return { action: 'wait', text: '先补门店：' + ch.next.what + '（' + ch.next.role + '），再定追加', why: why, store: ch, staff: sv, labor: lv }; }
+      var lp = lv.filter(function (x) { return x.pending; }).concat(sv.pending.length || sv.overlaps.length ? [{}] : []);
+      if (lp.length) { why.push('人员：人工或工时待核'); return { action: 'wait', text: '先核实际用人与人工费用，再定追加', why: why, store: ch, staff: sv, labor: lv }; }
+      return { action: a.suggestedAction || 'wait', text: '门店已上架、用人已核；按贡献建议：' + a.notice, why: ['贡献：' + a.notice], store: ch, staff: sv, labor: lv };
     }
 
     // 决定草稿：按保存当时的系统建议检查动作与理由，并留存建议快照（决定事件的 evidence 引用它）
@@ -429,6 +517,7 @@
       setActivity: function (ref, data) { st.activities[ref] = data; persist(); },
       setSnapshot: function (ref, data) { st.snapshots[ref] = data; persist(); },
       draftDecision: draftDecision, decisionHistory: decisionHistory,
+      storeChain: storeChain, staffView: staffView, laborView: laborView, nextCandidate: nextCandidate,
       snapshot: function (ref) { return st.snapshots[ref] || null; },
       tasksOf: tasksOf, assigneesOf: assigneesOf, deliveryView: deliveryView, targetAsOf: targetAsOf, allocationView: allocationView,
       activity: function (ref) { return st.activities[ref] || null; },
@@ -437,8 +526,17 @@
     };
   }
 
+  // CloudBase 巡店盘点快照（inventory_snapshot）→ 库存观察的位置：有货且上架=货架；有货未上架=后仓；无货=无；未采集=UNKNOWN
+  function locationFromSnapshot(sw) {
+    if (!sw) return null;
+    var onShelf = sw.on_shelf, oos = sw.oos_flag;
+    if (onShelf === 'no_data' || oos === 'no_data' || onShelf === undefined || oos === undefined) return null;
+    if (oos === true) return 'none';
+    return onShelf === true ? 'shelf' : 'backroom';
+  }
+
   return {
-    CONFIG: CONFIG, ROLES: ROLES, WRITE_RIGHTS: WRITE_RIGHTS,
+    CONFIG: CONFIG, ROLES: ROLES, WRITE_RIGHTS: WRITE_RIGHTS, locationFromSnapshot: locationFromSnapshot,
     makeEvent: makeEvent, projectPOS: projectPOS, assess: assess, signCheck: signCheck,
     ACTION_LABEL: ACTION_LABEL, suggestedAction: suggestedAction, adoptionReason: adoptionReason, checkDecisionDraft: checkDecisionDraft,
     createLedger: createLedger, refOf: refOf, nowIso: nowIso, clone: clone
