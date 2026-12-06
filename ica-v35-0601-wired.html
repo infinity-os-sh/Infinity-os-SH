@@ -275,6 +275,7 @@ body{background:var(--bg);color:var(--txt);font-family:'Noto Sans SC',sans-serif
 .id6-c.on{border-color:var(--amber);color:var(--amber);background:var(--amber-d);font-weight:700}
 .alert-row{display:flex;align-items:flex-start;gap:8px;font-size:11px;color:var(--txt2);padding:6px 0;line-height:1.5}
 </style>
+<link rel="stylesheet" href="ou-community/ou-ui.css"><!-- 小区投资 v1.1（增量） -->
 </head>
 <body>
 
@@ -304,6 +305,8 @@ body{background:var(--bg);color:var(--txt);font-family:'Noto Sans SC',sans-serif
 
 <!-- 📍 路上 XM (打开app直接进这·最高频) -->
 <div class="screen on" id="s-xm">
+  <!-- ════ 小区投资 v1.1（增量）：原 L6 任务 → 社区体验 · 美顾登录后出现 ════ -->
+  <div class="ou-wrap" id="ouIcaTask" style="display:none"></div>
   <div style="text-align:center;color:var(--green);font-size:11px;padding:0 0 10px">👆 打开直接进「路上」干活 · 点左上头像看全貌</div>
 
   <!-- ════ ①今日赚钱条(第一眼主角·帮你赚钱不是看数据) ════ -->
@@ -1591,6 +1594,7 @@ renderGapAgent();  // 弥补差距块数字引擎算
     else if(f){ try{ localStorage.setItem('inf_cb_identity',JSON.stringify(IDENTITY||{})); localStorage.setItem('inf_cb_inspect_store',MY_STORE_ID); localStorage.setItem('inf_cb_store_type',''); }catch(e){} f.src='inf-xd-v6712-0601-wired.html?t='+Date.now(); } // 兜底
   };
   function onLoggedIn(){
+    window.__icaIdentity=IDENTITY; try{ window.dispatchEvent(new CustomEvent('ica:login',{detail:IDENTITY})); }catch(e){} // 小区投资 v1.1（增量）：共享登录身份
     if(IDENTITY) applyName(IDENTITY.name||IDENTITY.display_name||IDENTITY.login_id);
     window.icaMountXD();   // 写 identity/store/storeType + 加载共享 XD(单一路径)
     banner();
@@ -1644,5 +1648,27 @@ renderGapAgent();  // 弥补差距块数字引擎算
 })();
 </script>
 
+<!-- ════════════════════════════════════════════════════════════════════════
+     ICA 小区投资模块 v1.1（增量·附加·不改原逻辑）
+     美顾从「路上 → 原 L6 任务」登记社区体验；其他四岗从 ou-community-invest.html 进入。
+     沙箱底账为本机同源 localStorage（ASSUMPTION）；回退：删除本段与上方 #ouIcaTask 即可。
+═════════════════════════════════════════════════════════════════════════ -->
+<script src="ou-community/ou-core.js"></script>
+<script src="ou-community/ou-sandbox-data.js"></script>
+<script src="ou-community/ou-ui.js"></script>
+<script>
+(function(){
+  var App=window.OUApp, box=document.getElementById('ouIcaTask');
+  if(!App||!box) return;
+  function bind(identity){
+    App.loginWith(identity&&identity.login_id);
+    App.idSource='原 ICA 登录（'+((window.InfinityCB&&window.InfinityCB.mode()==='real')?'CloudBase 真接':'CloudBase mock')+'）＋沙箱花名册';
+    box.style.display=''; App.render();
+  }
+  App.mount(box,'ica');
+  window.addEventListener('ica:login',function(e){ bind(e.detail); });
+  if(window.__icaIdentity) bind(window.__icaIdentity);
+})();
+</script>
 </body>
 </html>
