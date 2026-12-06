@@ -314,7 +314,7 @@
         if (t !== undefined) {  // 人工行：已包含不另计；另行发生须有已核凭证；其余待核
           var ok = (e.evidence || []).some(function (v) { return v.access === 'read' && v.verifier; });
           if (t === 'separate' && ok && e.payload.amount !== null) return a === null ? null : a + e.payload.amount;
-          if (t !== 'included') laborPending.push({ what: '人工费用 ' + e.payload.costLine + ' 是否计入（凭证待核）', role: '财务核验岗' });
+          if (t !== 'included') laborPending.push({ what: '人工费用 ' + e.payload.costLine + ' 是否计入（凭证待核）', role: '财务核验岗', line: e.payload.costLine, amount: e.payload.amount });
           return a;
         }
         return a === null || e.payload.amount === null ? null : a + e.payload.amount;
@@ -443,29 +443,61 @@
       });
     }
 
-    // ── 下一档候选动作（门店 → 人员 → 贡献，按优先顺序；规则为配置，ASSUMPTION）──
-    function nextCandidate(ctx) {
-      var ch = storeChain(ctx), sv = staffView(ctx.task), lv = laborView(ctx), a = cityView(ctx).assessment;
-      var why = [];
-      if (ch.next.what.indexOf('维持陈列') !== 0) { why.push('门店：' + ch.next.what + '｜' + ch.next.role); return { action: 'wait', text: '先补门店：' + ch.next.what + '（' + ch.next.role + '），再定追加', why: why, store: ch, staff: sv, labor: lv }; }
-      var lp = lv.filter(function (x) { return x.pending; }).concat(sv.pending.length || sv.overlaps.length ? [{}] : []);
-      if (lp.length) { why.push('人员：人工或工时待核'); return { action: 'wait', text: '先核实际用人与人工费用，再定追加', why: why, store: ch, staff: sv, labor: lv }; }
-      return { action: a.suggestedAction || 'wait', text: '门店已上架、用人已核；按贡献建议：' + a.notice, why: ['贡献：' + a.notice], store: ch, staff: sv, labor: lv };
+    // ── 统一投资建议：首屏、候选卡、决定表单与决定快照都引用这一个结果 ──
+    // 只有「可能改变保本判断」的待核项才把建议改为暂缓追加；其余待核项列出岗位，但不改建议。
+    function classify(gains) { return Math.min.apply(null, gains) > 0 ? '同规模再试' : Math.max.apply(null, gains) < 0 ? '停止原配置' : '暂缓追加｜跨线或保本'; }
+    function investmentAdvice(ctx) {
+      var cv = cityView(ctx), a = cv.assessment, fi = cv.finance, ch = storeChain(ctx), sv = staffView(ctx.task), lv = laborView(ctx);
+      var bridge = CONFIG.grossBridge * CONFIG.contributionShare, matched = cv.pos.areas.matched || 0;
+      var items = [];
+      // 1) 贡献口径的缺件（投入、漏损、可比基准、未核订单）：无法算或可能改变结论
+      a.missingItems.forEach(function (m) { if (m.what.indexOf('人工费用') !== 0) items.push({ what: m.what, role: m.role, material: true, effect: '缺此原件无法确定保本判断' }); });
+      // 2) 人工费用凭证待核：计入与不计入两种结果若不同，即为实质待核
+      fi.laborPending.forEach(function (m) {
+        var material = true, effect = '金额未知，可能改变保本判断';
+        if (m.amount !== null && m.amount !== undefined && fi.cost !== null && fi.loss !== null && fi.windows.every(function (w) { return w !== null; }) && a.missingItems.filter(function (x) { return x.what.indexOf('人工费用') !== 0; }).length === 0) {
+          var g0 = fi.windows.map(function (w) { return (matched - w - fi.loss) * bridge - fi.cost; });
+          var g1 = fi.windows.map(function (w) { return (matched - w - fi.loss) * bridge - fi.cost - m.amount; });
+          var c0 = classify(g0), c1 = classify(g1);
+          material = c0 !== c1;
+          effect = material ? '不计入时为「' + c0 + '」，计入 ¥' + m.amount + ' 后为「' + c1 + '」' : '计入与否结论相同（' + c0 + '）';
+        }
+        items.push({ what: m.what, role: m.role, material: material, effect: effect });
+      });
+      // 3) 门店：已有门店记录但未核实到上架时，本档净销可能受缺货影响
+      if (ch.rows.length && ch.next.what.indexOf('维持陈列') !== 0) items.push({ what: '门店未核实到上架：' + ch.next.what, role: ch.next.role, material: true, effect: '本档净销可能受缺货影响' });
+      // 4) 人员：重叠班次、缺工时——人工按凭证计时不改变费用
+      var laborByVoucher = lv.length && lv.every(function (x) { return x.treatment === 'included' || (x.treatment === 'separate' && !x.pending); });
+      // 人工按凭证金额计（不按工时），重叠班次只影响人次与工时，不改变建议
+      sv.overlaps.forEach(function (o) { items.push({ what: o.person + ' 班次 ' + o.shift + ' 与 ' + o.overlapsWith + ' 时段重叠', role: '区域销售运营', material: false, effect: laborByVoucher ? '不改变费用：人工按已核凭证计' : lv.length ? '不改变费用：人工按凭证金额计（凭证待核另列）' : '只影响人次与工时' }); });
+      sv.pending.forEach(function (x) { items.push({ what: x.what, role: x.role, material: false, effect: '只影响工时' }); });
+      var blocking = items.filter(function (x) { return x.material; });
+      var notice = a.notice;
+      if (blocking.length) {
+        var extra = blocking.filter(function (x) { return notice.indexOf(x.what) < 0; }).map(function (x) { return x.what + '｜' + x.role; });
+        notice = notice.indexOf('暂缓追加') === 0 ? notice + (extra.length ? '；' + extra.join('；') : '') : '暂缓追加｜' + extra.join('；');
+      }
+      return { notice: notice, action: suggestedAction(notice), gain: a.gain, line: a.line, double: a.double,
+        basis: { matched: matched, other: cv.pos.areas.other || 0, pending: cv.pos.areas.pending || 0, city: cv.pos.city, cost: fi.cost, loss: fi.loss, windows: fi.windows, verifiedEvidence: verifiedEvidence().filter(function (x, i, arr) { return arr.indexOf(x) === i; }) },
+        items: items, blocking: blocking, store: ch, staff: sv, labor: lv, target: cv.target, targetPending: cv.targetPending, unverified: cv.unverified };
     }
+    function nextCandidate(ctx) { var v = investmentAdvice(ctx); return Object.assign({ text: v.notice }, v); }
 
     // 决定草稿：按保存当时的系统建议检查动作与理由，并留存建议快照（决定事件的 evidence 引用它）
     function draftDecision(session, d) {
       var s = sessionOf(session);
       if (!s || s.role !== '城市经理') return { ok: false, reason: '登录岗位无此写权限' };
-      var cv = cityView(d.ctx), a = cv.assessment;
+      var a = investmentAdvice(d.ctx);
+      a.suggestedAction = a.action;
       var reason = String(d.reason || '').trim();
       if (d.action === a.suggestedAction && !reason) reason = adoptionReason(a.notice);
       var why = checkDecisionDraft(d.action, reason, a.notice);
       if (why) { audit({ kind: 'REJECTED', by: s.person, role: s.role, ref: d.line, type: 'decision', reason: why }); persist(); return { ok: false, reason: why }; }
       var at = clock(), snapRef = 'SIM-SUGG-' + d.line;
       var snap = { ref: snapRef, at: at, notice: a.notice, suggestedAction: a.suggestedAction, gain: a.gain, line: a.line, double: a.double,
-        missingItems: a.missingItems, matched: cv.pos.areas.matched || 0, cost: cv.finance.cost, verifiedEvidence: verifiedEvidence().filter(function (x, i, arr) { return arr.indexOf(x) === i; }),
-        target: cv.target ? cv.target.id : null };
+        items: a.items, missingItems: a.items, basis: a.basis, matched: a.basis.matched, cost: a.basis.cost, verifiedEvidence: a.basis.verifiedEvidence,
+        labor: a.labor.map(function (x) { return { line: x.line, state: x.state, counted: x.counted }; }), staff: { employees: a.staff.employees, visits: a.staff.visits, hours: a.staff.hours },
+        target: a.target ? a.target.id : null };
       var e = makeEvent({ id: 'SIM-' + d.line + '-v1', sourceSystem: 'SIM-ICA', sourceLine: d.line, eventType: 'decision', context: d.ctx, actorRole: '城市经理', actorPerson: s.person, observedAt: at,
         evidence: [{ evidenceId: snapRef, sourceSystem: 'SIM-ICA-ASSESS', reference: '系统建议快照：' + a.notice, objectId: d.line, window: d.ctx.period, asOf: at, ownerRole: '系统建议', access: 'read', version: '1', verifier: null }],
         payload: { action: d.action, basisRefs: d.basisRefs || [], reason: reason, nextReview: d.nextReview || null, authorityRef: d.authorityRef || null, state: 'submitted', requestedAmount: d.requestedAmount === undefined ? null : d.requestedAmount } });
@@ -517,7 +549,7 @@
       setActivity: function (ref, data) { st.activities[ref] = data; persist(); },
       setSnapshot: function (ref, data) { st.snapshots[ref] = data; persist(); },
       draftDecision: draftDecision, decisionHistory: decisionHistory,
-      storeChain: storeChain, staffView: staffView, laborView: laborView, nextCandidate: nextCandidate,
+      storeChain: storeChain, staffView: staffView, laborView: laborView, nextCandidate: nextCandidate, investmentAdvice: investmentAdvice,
       snapshot: function (ref) { return st.snapshots[ref] || null; },
       tasksOf: tasksOf, assigneesOf: assigneesOf, deliveryView: deliveryView, targetAsOf: targetAsOf, allocationView: allocationView,
       activity: function (ref) { return st.activities[ref] || null; },

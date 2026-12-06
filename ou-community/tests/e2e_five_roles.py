@@ -293,10 +293,55 @@ with sync_playwright() as p:
     # ③ 主管入口
     relogin(page, 'SIM-M')
     rec('③ 城市经理从原小区投资页看到门店缺口、实际用人、已核成本、待核项和候选动作',
-        ('无（已核实到上架陈列）', '货架', '2 名员工 · 3 人次 · 10 小时', '¥300（人工：另行发生（已核））', True, '候选动作：先补证 — 先核实际用人与人工费用，再定追加'),
+        ('无（已核实到上架陈列）', '货架', '2 名员工 · 3 人次 · 10 小时', '¥300（人工：另行发生（已核））', True, '投资建议：停止原配置（对应「停止」）'),
         (text(page, '#ou-cand-store'), text(page, '#ou-cand-where'), text(page, '#ou-cand-staff'), text(page, '#ou-cand-cost'), '时段重叠 → 区域销售运营' in text(page, '#ou-cand-pending'), text(page, '#ou-cand-action')))
     rec('③ 原交易去重、决定历史仍可追溯', ('¥1,800', True), (text(page, '#ou-cm-city'), '当时系统建议：暂缓追加｜跨线或保本' in text(page, '#ou-cm-decisions')))
     shot(page, 'iphone_city_manager_store_staff_candidate')
+    (OUT / 'ledger_events.json').write_text(json.dumps(page.evaluate("() => OUApp.ledger.state.events"), ensure_ascii=False, indent=1), encoding='utf-8')
+
+    # ══ 城市经理建议一致性：两例页面回放 ══
+    def three():
+        return (text(page, '#ou-cm-notice').replace('建议：', ''), text(page, '#ou-cand-action').replace('投资建议：', '').split('（对应')[0], text(page, '#ou-cm-suggest').replace('系统建议：', '').split('（对应')[0],
+                page.locator('input[name="ou-act"]:checked').get_attribute('value'))
+
+    def decide(action, reason, amount):
+        page.locator(f'input[name="ou-act"][value="{action}"]').check(); page.locator('#ou-cm-reason').fill(reason); page.locator('#ou-cm-amount').fill(amount)
+        page.locator('#ou-cm-draft').click(); m = msg(page)
+        line = page.evaluate("() => OUApp.ledger.decisionHistory(OUSandbox.CTX)[0].line")
+        return m, line
+
+    # 例①：重叠班次保留，独立人工凭证已核 → 三处同为「停止原配置」
+    rec('一致①-1 首屏、候选卡、决定表单同为停止原配置，默认选中「停止」', ('停止原配置', '停止原配置', '停止原配置', 'stop'), three())
+    rec('一致①-2 重叠班次列待核（不改变建议）→ 区域销售运营；净贡献 −100／−140', (True, '−100／−140'), ('不改变建议 待核：SIM-BA-01 班次 SH-BA01-1202-DUP 与 SH-BA01-1202 时段重叠 → 区域销售运营' in text(page, '#ou-missing'), text(page, '#ou-cm-gain')))
+    shot(page, 'iphone_consistency_case1_stop')
+    own1 = '停掉外包驻店，改由社区店主自陈列，下一档只保留 Brand 投入'
+    m1, line1 = decide('adjust', own1, '120')
+    rec('一致①-3 另选「调整」写本人理由并保存', '决定已保存，待签认：调整（另选，已记录本人理由与当时建议）', m1)
+    page.reload(wait_until='domcontentloaded'); page.wait_for_selector('#ou-cm-decisions')
+    h1 = text(page, f'#ou-cm-decisions [data-line="{line1}"]')
+    rec('一致①-4 重开后历史还原：当时建议、依据（含重叠班次待核）、本人决定、理由', True, all(x in h1 for x in ['本人决定：调整 另选', '当时系统建议：停止原配置（净贡献 −100／−140', '当时依据：目标小区净销 ¥1,200，已投 ¥300，保本线 ¥350，人工 另行发生（已核）', '时段重叠｜区域销售运营', '理由：' + own1]))
+    page.locator(f'#ou-cm-decisions [data-act="cm-sign"][data-line="{line1}"]').click()
+    rec('一致①-5 签认后：同笔净销 1,800、人工计入 ¥120 一次、已释放 ¥0', ('模拟经营签认已记录；未触发预算授权与支付', '¥1,800', '¥120', '¥0'), (msg(page), text(page, '#ou-cm-city'), text(page, '#ou-labor-counted'), text(page, '#ou-trail-released')))
+    shot(page, 'iphone_consistency_case1_history')
+    # 例②：仅改变证据条件——人工凭证改回待核
+    relogin(page, 'SIM-FIN-01')
+    page.locator('#ou-labor-reason').fill('劳务费凭证金额与合同不符，退回重核'); page.locator('#ou-labor-separate').click()
+    rec('一致②-1 财务：人工凭证改回待核，投入回到 ¥180', ('另行发生（凭证待核）', '¥180'), (text(page, '#ou-labor-state'), text(page, '#ou-fin-cost')))
+    relogin(page, 'SIM-M')
+    w = '暂缓追加｜跨线或保本；人工费用 LABOR-WSC 是否计入（凭证待核）｜财务核验岗'
+    rec('一致②-2 三处同为暂缓追加，并列出待核原件与岗位；默认选中「先补证」', (w, w, w, 'wait'), three())
+    rec('一致②-3 待核清单标明哪项影响建议', (True, True), ('影响建议 待核：人工费用 LABOR-WSC 是否计入（凭证待核） → 财务核验岗' in text(page, '#ou-missing'), '不计入时为「暂缓追加｜跨线或保本」，计入 ¥120 后为「停止原配置」' in text(page, '#ou-missing')))
+    shot(page, 'iphone_consistency_case2_wait')
+    own2 = 'O2O 复购已起，愿意再试一档，同时请财务三日内核劳务费凭证'
+    m2, line2 = decide('repeat', own2, '180')
+    rec('一致②-4 另选「同规模再试」写本人理由并保存', '决定已保存，待签认：同规模再试（另选，已记录本人理由与当时建议）', m2)
+    page.reload(wait_until='domcontentloaded'); page.wait_for_selector('#ou-cm-decisions')
+    h2 = text(page, f'#ou-cm-decisions [data-line="{line2}"]')
+    rec('一致②-5 重开后历史还原：当时建议（暂缓追加＋人工待核）、依据、本人决定、理由', True, all(x in h2 for x in ['本人决定：同规模再试 另选', '当时系统建议：' + w, '已投 ¥180', '人工费用 LABOR-WSC 是否计入（凭证待核）｜财务核验岗（影响建议）', '理由：' + own2]))
+    rec('一致②-6 例①的历史保持原样', True, '当时系统建议：停止原配置' in text(page, f'#ou-cm-decisions [data-line="{line1}"]'))
+    page.locator(f'#ou-cm-decisions [data-act="cm-sign"][data-line="{line2}"]').click()
+    rec('一致②-7 签认后：同笔净销 1,800、人工未核计入 ¥0、已释放 ¥0', ('模拟经营签认已记录；未触发预算授权与支付', '¥1,800', '¥0', '¥0'), (msg(page), text(page, '#ou-cm-city'), text(page, '#ou-labor-counted'), text(page, '#ou-trail-released')))
+    shot(page, 'iphone_consistency_case2_history')
     (OUT / 'ledger_events.json').write_text(json.dumps(page.evaluate("() => OUApp.ledger.state.events"), ensure_ascii=False, indent=1), encoding='utf-8')
 
     # ── iPad 竖／横：美顾（原 ICA）与城市经理，各看首屏、详情展开、证据提交、角色切换 ──

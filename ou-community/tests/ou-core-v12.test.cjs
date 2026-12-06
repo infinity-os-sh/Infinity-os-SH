@@ -79,13 +79,14 @@ L.projectPOS().lines.filter(l => l.kind === 'sale').forEach((l, i) => L.write(OP
 [['BASE-W1', 600], ['BASE-W2', 700]].forEach(([l, v]) => L.write(FIN, finEv(l, { windowRef: l, netSales: v, comparison: 'eligible', financeBridgeRef: 'SIM-BRIDGE', leakage: 100 }, 1, null, true, 'baseline')));
 // 先把重叠班次处理掉：运营判为作废（新版本结束时间与原班次一致视为同一时段，仍不计）——保留待核即可
 const nc = L.nextCandidate(ctxAt);
-check('③-1 门店已上架、用人有重叠班次待核 → 候选：先核实际用人', { action: 'wait', text: '先核实际用人与人工费用，再定追加' }, { action: nc.action, text: nc.text });
+// 建议一致性（接续 845690de）：重叠班次在人工按已核凭证计时不改变费用，只列待核；候选与首屏同为「停止原配置」
+check('③-1 门店已上架、人工凭证已核、重叠班次待核 → 候选与首屏同为停止原配置', { action: 'stop', text: '停止原配置', overlapListed: true, overlapMaterial: false }, { action: nc.action, text: nc.text, overlapListed: nc.items.some(x => x.what.indexOf('时段重叠') > 0), overlapMaterial: nc.items.find(x => x.what.indexOf('时段重叠') > 0).material });
 check('③-2 主管同屏可见：门店已核到上架、2 名员工 3 人次 10 小时、已核成本 300、待核项', { upTo: 'shelf', staff: [2, 3, 10], cost: 300, overlap: 1 }, { upTo: nc.store.verifiedUpTo, staff: [nc.staff.employees, nc.staff.visits, nc.staff.hours], cost: L.cityView(ctxAt).finance.cost, overlap: nc.staff.overlaps.length });
 check('③-3 人工 120 计入后，贡献建议随之变化（+20／−20 → −100／−140，停止原配置）', { gain: [-100, -140], notice: '停止原配置' }, (() => { const a = L.cityView(ctxAt).assessment; return { gain: a.gain, notice: a.notice }; })());
 // 门店未上架时，候选指向门店
 const L2 = Core.createLedger(null, { roster: SB.ROSTER, grants: () => [SB.GRANT_BASE], clock }); SB.seed(Core, L2);
 L2.write(CH, ev({ id: 'SIM-PO2', sourceSystem: 'SIM-STORE', sourceLine: 'PO2', eventType: 'storeStep', actorRole: '渠道负责人', actorPerson: 'SIM-CH-01', observedAt: '2026-11-29T10:00:00+08:00', payload: { step: 'order', orderRef: 'SIM-PO-2', quantity: 24, unit: '瓶', location: null, sourceRef: 'SIM-PO-VOUCHER-2' } }));
-check('③-4 门店只有下单时，候选动作先补门店', { action: 'wait', text: '先补门店：补到货凭证（实际到货待核）（渠道负责人），再定追加' }, (() => { const x = L2.nextCandidate(ctxAt); return { action: x.action, text: x.text }; })());
+check('③-4 门店只有下单时：暂缓追加，并列出门店缺口与岗位', { action: 'wait', store: true }, (() => { const x = L2.nextCandidate(ctxAt); return { action: x.action, store: x.text.indexOf('门店未核实到上架：补到货凭证（实际到货待核）｜渠道负责人') > 0 }; })());
 check('③-5 原交易去重仍成立：S4 只计 700，城市 1800', { s4: 700, city: 1800 }, { s4: L.projectPOS().lines.filter(l => l.key === 'SIM-TX-NJ-S4').reduce((a, l) => a + l.amount, 0), city: L.projectPOS().city });
 const d = L.draftDecision(CM, { line: 'DEC-V12', ctx: ctxAt, action: 'wait', reason: '门店刚上架、用人有重叠班次待核，先补证再定', basisRefs: ['SIM-EVID-POS', 'SIM-EVID-COST'], authorityRef: 'SIM-AUTH', requestedAmount: 0 });
 check('③-6 决定历史仍可追溯当时建议（含人工计入后的建议）', { ok: true, suggestion: '停止原配置', adopted: false }, { ok: d.ok, suggestion: L.decisionHistory(C)[0].suggestion.notice, adopted: L.decisionHistory(C)[0].adopted });

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- ICA 小区投资 v1.1 测试页 · 由 ou-community/build_standalone.py 从功能分支提交 d06cc21cfa08e749ababf3be2c92cd5c215c03d1 生成；模块脚本已内嵌。沙箱 ASSUMPTION。 -->
+<!-- ICA 小区投资 v1.1 测试页 · 由 ou-community/build_standalone.py 从功能分支提交 845690de4f73ac5214bd652f893fe1c1accc2963 生成；模块脚本已内嵌。沙箱 ASSUMPTION。 -->
 
 <html lang="zh-CN">
 <head>
@@ -2014,7 +2014,7 @@ renderGapAgent();  // 弥补差距块数字引擎算
         if (t !== undefined) {  // 人工行：已包含不另计；另行发生须有已核凭证；其余待核
           var ok = (e.evidence || []).some(function (v) { return v.access === 'read' && v.verifier; });
           if (t === 'separate' && ok && e.payload.amount !== null) return a === null ? null : a + e.payload.amount;
-          if (t !== 'included') laborPending.push({ what: '人工费用 ' + e.payload.costLine + ' 是否计入（凭证待核）', role: '财务核验岗' });
+          if (t !== 'included') laborPending.push({ what: '人工费用 ' + e.payload.costLine + ' 是否计入（凭证待核）', role: '财务核验岗', line: e.payload.costLine, amount: e.payload.amount });
           return a;
         }
         return a === null || e.payload.amount === null ? null : a + e.payload.amount;
@@ -2143,29 +2143,61 @@ renderGapAgent();  // 弥补差距块数字引擎算
       });
     }
 
-    // ── 下一档候选动作（门店 → 人员 → 贡献，按优先顺序；规则为配置，ASSUMPTION）──
-    function nextCandidate(ctx) {
-      var ch = storeChain(ctx), sv = staffView(ctx.task), lv = laborView(ctx), a = cityView(ctx).assessment;
-      var why = [];
-      if (ch.next.what.indexOf('维持陈列') !== 0) { why.push('门店：' + ch.next.what + '｜' + ch.next.role); return { action: 'wait', text: '先补门店：' + ch.next.what + '（' + ch.next.role + '），再定追加', why: why, store: ch, staff: sv, labor: lv }; }
-      var lp = lv.filter(function (x) { return x.pending; }).concat(sv.pending.length || sv.overlaps.length ? [{}] : []);
-      if (lp.length) { why.push('人员：人工或工时待核'); return { action: 'wait', text: '先核实际用人与人工费用，再定追加', why: why, store: ch, staff: sv, labor: lv }; }
-      return { action: a.suggestedAction || 'wait', text: '门店已上架、用人已核；按贡献建议：' + a.notice, why: ['贡献：' + a.notice], store: ch, staff: sv, labor: lv };
+    // ── 统一投资建议：首屏、候选卡、决定表单与决定快照都引用这一个结果 ──
+    // 只有「可能改变保本判断」的待核项才把建议改为暂缓追加；其余待核项列出岗位，但不改建议。
+    function classify(gains) { return Math.min.apply(null, gains) > 0 ? '同规模再试' : Math.max.apply(null, gains) < 0 ? '停止原配置' : '暂缓追加｜跨线或保本'; }
+    function investmentAdvice(ctx) {
+      var cv = cityView(ctx), a = cv.assessment, fi = cv.finance, ch = storeChain(ctx), sv = staffView(ctx.task), lv = laborView(ctx);
+      var bridge = CONFIG.grossBridge * CONFIG.contributionShare, matched = cv.pos.areas.matched || 0;
+      var items = [];
+      // 1) 贡献口径的缺件（投入、漏损、可比基准、未核订单）：无法算或可能改变结论
+      a.missingItems.forEach(function (m) { if (m.what.indexOf('人工费用') !== 0) items.push({ what: m.what, role: m.role, material: true, effect: '缺此原件无法确定保本判断' }); });
+      // 2) 人工费用凭证待核：计入与不计入两种结果若不同，即为实质待核
+      fi.laborPending.forEach(function (m) {
+        var material = true, effect = '金额未知，可能改变保本判断';
+        if (m.amount !== null && m.amount !== undefined && fi.cost !== null && fi.loss !== null && fi.windows.every(function (w) { return w !== null; }) && a.missingItems.filter(function (x) { return x.what.indexOf('人工费用') !== 0; }).length === 0) {
+          var g0 = fi.windows.map(function (w) { return (matched - w - fi.loss) * bridge - fi.cost; });
+          var g1 = fi.windows.map(function (w) { return (matched - w - fi.loss) * bridge - fi.cost - m.amount; });
+          var c0 = classify(g0), c1 = classify(g1);
+          material = c0 !== c1;
+          effect = material ? '不计入时为「' + c0 + '」，计入 ¥' + m.amount + ' 后为「' + c1 + '」' : '计入与否结论相同（' + c0 + '）';
+        }
+        items.push({ what: m.what, role: m.role, material: material, effect: effect });
+      });
+      // 3) 门店：已有门店记录但未核实到上架时，本档净销可能受缺货影响
+      if (ch.rows.length && ch.next.what.indexOf('维持陈列') !== 0) items.push({ what: '门店未核实到上架：' + ch.next.what, role: ch.next.role, material: true, effect: '本档净销可能受缺货影响' });
+      // 4) 人员：重叠班次、缺工时——人工按凭证计时不改变费用
+      var laborByVoucher = lv.length && lv.every(function (x) { return x.treatment === 'included' || (x.treatment === 'separate' && !x.pending); });
+      // 人工按凭证金额计（不按工时），重叠班次只影响人次与工时，不改变建议
+      sv.overlaps.forEach(function (o) { items.push({ what: o.person + ' 班次 ' + o.shift + ' 与 ' + o.overlapsWith + ' 时段重叠', role: '区域销售运营', material: false, effect: laborByVoucher ? '不改变费用：人工按已核凭证计' : lv.length ? '不改变费用：人工按凭证金额计（凭证待核另列）' : '只影响人次与工时' }); });
+      sv.pending.forEach(function (x) { items.push({ what: x.what, role: x.role, material: false, effect: '只影响工时' }); });
+      var blocking = items.filter(function (x) { return x.material; });
+      var notice = a.notice;
+      if (blocking.length) {
+        var extra = blocking.filter(function (x) { return notice.indexOf(x.what) < 0; }).map(function (x) { return x.what + '｜' + x.role; });
+        notice = notice.indexOf('暂缓追加') === 0 ? notice + (extra.length ? '；' + extra.join('；') : '') : '暂缓追加｜' + extra.join('；');
+      }
+      return { notice: notice, action: suggestedAction(notice), gain: a.gain, line: a.line, double: a.double,
+        basis: { matched: matched, other: cv.pos.areas.other || 0, pending: cv.pos.areas.pending || 0, city: cv.pos.city, cost: fi.cost, loss: fi.loss, windows: fi.windows, verifiedEvidence: verifiedEvidence().filter(function (x, i, arr) { return arr.indexOf(x) === i; }) },
+        items: items, blocking: blocking, store: ch, staff: sv, labor: lv, target: cv.target, targetPending: cv.targetPending, unverified: cv.unverified };
     }
+    function nextCandidate(ctx) { var v = investmentAdvice(ctx); return Object.assign({ text: v.notice }, v); }
 
     // 决定草稿：按保存当时的系统建议检查动作与理由，并留存建议快照（决定事件的 evidence 引用它）
     function draftDecision(session, d) {
       var s = sessionOf(session);
       if (!s || s.role !== '城市经理') return { ok: false, reason: '登录岗位无此写权限' };
-      var cv = cityView(d.ctx), a = cv.assessment;
+      var a = investmentAdvice(d.ctx);
+      a.suggestedAction = a.action;
       var reason = String(d.reason || '').trim();
       if (d.action === a.suggestedAction && !reason) reason = adoptionReason(a.notice);
       var why = checkDecisionDraft(d.action, reason, a.notice);
       if (why) { audit({ kind: 'REJECTED', by: s.person, role: s.role, ref: d.line, type: 'decision', reason: why }); persist(); return { ok: false, reason: why }; }
       var at = clock(), snapRef = 'SIM-SUGG-' + d.line;
       var snap = { ref: snapRef, at: at, notice: a.notice, suggestedAction: a.suggestedAction, gain: a.gain, line: a.line, double: a.double,
-        missingItems: a.missingItems, matched: cv.pos.areas.matched || 0, cost: cv.finance.cost, verifiedEvidence: verifiedEvidence().filter(function (x, i, arr) { return arr.indexOf(x) === i; }),
-        target: cv.target ? cv.target.id : null };
+        items: a.items, missingItems: a.items, basis: a.basis, matched: a.basis.matched, cost: a.basis.cost, verifiedEvidence: a.basis.verifiedEvidence,
+        labor: a.labor.map(function (x) { return { line: x.line, state: x.state, counted: x.counted }; }), staff: { employees: a.staff.employees, visits: a.staff.visits, hours: a.staff.hours },
+        target: a.target ? a.target.id : null };
       var e = makeEvent({ id: 'SIM-' + d.line + '-v1', sourceSystem: 'SIM-ICA', sourceLine: d.line, eventType: 'decision', context: d.ctx, actorRole: '城市经理', actorPerson: s.person, observedAt: at,
         evidence: [{ evidenceId: snapRef, sourceSystem: 'SIM-ICA-ASSESS', reference: '系统建议快照：' + a.notice, objectId: d.line, window: d.ctx.period, asOf: at, ownerRole: '系统建议', access: 'read', version: '1', verifier: null }],
         payload: { action: d.action, basisRefs: d.basisRefs || [], reason: reason, nextReview: d.nextReview || null, authorityRef: d.authorityRef || null, state: 'submitted', requestedAmount: d.requestedAmount === undefined ? null : d.requestedAmount } });
@@ -2217,7 +2249,7 @@ renderGapAgent();  // 弥补差距块数字引擎算
       setActivity: function (ref, data) { st.activities[ref] = data; persist(); },
       setSnapshot: function (ref, data) { st.snapshots[ref] = data; persist(); },
       draftDecision: draftDecision, decisionHistory: decisionHistory,
-      storeChain: storeChain, staffView: staffView, laborView: laborView, nextCandidate: nextCandidate,
+      storeChain: storeChain, staffView: staffView, laborView: laborView, nextCandidate: nextCandidate, investmentAdvice: investmentAdvice,
       snapshot: function (ref) { return st.snapshots[ref] || null; },
       tasksOf: tasksOf, assigneesOf: assigneesOf, deliveryView: deliveryView, targetAsOf: targetAsOf, allocationView: allocationView,
       activity: function (ref) { return st.activities[ref] || null; },
@@ -2543,16 +2575,15 @@ renderGapAgent();  // 弥补差距块数字引擎算
       '<div class="ou-btns"><button class="ou-mini ghost" data-act="fin-labor-separate" id="ou-labor-separate">更正为另行发生（凭证待核）</button><button class="ou-mini" data-act="fin-labor-verify" id="ou-labor-verify">核验劳务费凭证</button></div>' : '';
     return card('人力成本（引用原费用凭证）', body + form + '<div class="ou-note">已包含：只展示人数与工时，不另计；另行发生：须有已核凭证才计入，且只计一次；更正保留原记录与原因。</div>', ' id="ou-labor-card"');
   }
-  function candidateCard() {
-    var nc = ledger.nextCandidate(Object.assign({}, C, { at: Core.nowIso() })), cv = view();
-    var pend = cv.assessment.missingItems.concat(nc.staff.pending).concat(nc.staff.overlaps.map(function (o) { return { what: o.person + ' 班次 ' + o.shift + ' 时段重叠', role: '区域销售运营' }; }));
+  function candidateCard(adv) {
+    var nc = adv || adviceNow(), cv = view();
     return card('门店可购与实际用人 · 下一档候选', kv([
       ['门店缺口', nc.store.next.what.indexOf('维持陈列') === 0 ? '无（已核实到上架陈列）' : esc(nc.store.next.what) + '｜' + esc(nc.store.next.role), 'ou-cand-store'],
       ['货在哪', nc.store.where ? esc(WHERE[nc.store.where]) : 'UNKNOWN', 'ou-cand-where'],
       ['实际用人', nc.staff.employees + ' 名员工 · ' + nc.staff.visits + ' 人次 · ' + (nc.staff.hours === null ? '已知 ' + nc.staff.knownHours : nc.staff.hours) + ' 小时', 'ou-cand-staff'],
       ['已核成本', yuan(cv.finance.cost) + (nc.labor.length ? '（人工：' + esc(nc.labor.map(function (x) { return x.state; }).join('、')) + '）' : ''), 'ou-cand-cost']
-    ]) + '<div class="ou-missing" id="ou-cand-pending">' + (pend.length ? pend.map(function (m) { return '<div>待核：' + esc(m.what) + ' → <b>' + esc(m.role) + '</b></div>'; }).join('') : '<div>无待核项</div>') + '</div>' +
-      '<div class="ou-notice amber" id="ou-cand-action">候选动作：' + esc(Core.ACTION_LABEL[nc.action]) + ' — ' + esc(nc.text) + '</div>', ' id="ou-cand-card"');
+    ]) + adviceItems(nc, 'ou-cand-pending') +
+      '<div class="ou-notice amber" id="ou-cand-action">投资建议：' + esc(nc.notice) + '（对应「' + esc(Core.ACTION_LABEL[nc.action]) + '」）</div>', ' id="ou-cand-card"');
   }
   function nodeRows(p) {
     var n = p.nodes || {};
@@ -2592,6 +2623,13 @@ renderGapAgent();  // 弥补差距块数字引擎算
       card('原件与版本', costRows + baseRows || '<div class="ou-empty">尚未登记</div>') + allocCard() + laborCard(true) + trailCard() +
       card('预算回执通道测试', '<button class="ou-mini ghost" data-act="fin-fake-receipt" id="ou-fake-receipt">测试：业务端冒写预算回执</button><div class="ou-note">只有经认证的预算端通道（SIM-BUDGET）能写回执。</div>');
   }
+  function adviceItems(adv, id) {
+    if (!adv.items.length) return '<div class="ou-missing" id="' + id + '"><div>无待核项</div></div>';
+    return '<div class="ou-missing" id="' + id + '">' + adv.items.map(function (m) {
+      return '<div>' + (m.material ? tag('影响建议', 'red') : tag('不改变建议', '')) + ' 待核：' + esc(m.what) + ' → <b>' + esc(m.role) + '</b><br><span class="ou-sub">' + esc(m.effect) + '</span></div>';
+    }).join('') + '</div>';
+  }
+  function adviceNow() { return ledger.investmentAdvice(Object.assign({}, C, { at: Core.nowIso() })); }
   function missingList(a) {
     if (!a.missingItems.length) return '';
     return '<div class="ou-missing" id="ou-missing">' + a.missingItems.map(function (m) { return '<div>缺件：' + esc(m.what) + ' → 补证岗位：<b>' + esc(m.role) + '</b></div>'; }).join('') + '</div>';
@@ -2608,9 +2646,9 @@ renderGapAgent();  // 弥补差距块数字引擎算
   // ── ⑤ 城市经理：城市目标 → 小区 → SKU × 档期 ───────────────────────────
   var ACT = { repeat: '同规模再试', adjust: '调整', stop: '停止', wait: '先补证' };
   function panelCM() {
-    var cv = view(), a = cv.assessment, p = cv.pos;
+    var cv = view(), adv = adviceNow(), a = { notice: adv.notice, gain: adv.gain, line: adv.line }, p = cv.pos;
     var ev = ledger.verifiedEvidence().filter(function (x, i, arr) { return arr.indexOf(x) === i; });
-    var grant = grants()[0], sug = a.suggestedAction;
+    var grant = grants()[0], sug = adv.action;
     var head = '<div class="ou-crumb">' + esc(L(C.target)) + ' → ' + esc(L(C.community)) + ' → ' + esc(L(C.sku)) + ' × ' + esc(L(C.period)) + '</div>';
     var tgt = cv.target ? esc(cv.target.payload.targetRef) + ' v' + cv.target.version + '（' + esc(cv.target.payload.effectiveAt.slice(0, 10)) + ' 生效）' : '待补目标';
     if (cv.targetPending.length) tgt += '；' + cv.targetPending.map(function (e) { return 'v' + e.version + (e.payload.approvalRef ? ' 已批' : ' 未批') + '，' + esc(e.payload.effectiveAt.slice(0, 10)) + ' 生效（待生效）'; }).join('；');
@@ -2620,8 +2658,8 @@ renderGapAgent();  // 弥补差距块数字引擎算
       ['已核：目标小区净销', yuan(p.areas.matched || 0), 'ou-cm-matched'], ['其他小区', yuan(p.areas.other || 0)], ['待归属余额', yuan(p.areas.pending || 0), 'ou-cm-pending'], ['城市合计', yuan(p.city), 'ou-cm-city'],
       ['未核订单行', String(cv.unverified.length), 'ou-cm-unverified'],
       ['净贡献（基准 600／700）', signed(a.gain[0]) + '／' + signed(a.gain[1]), 'ou-cm-gain'], ['保本线', a.line === 'UNKNOWN' ? 'UNKNOWN' : yuan(a.line), 'ou-cm-line']
-    ]) + '<div class="ou-notice ' + (a.notice.indexOf('暂缓') === 0 ? 'amber' : '') + '" id="ou-cm-notice">建议：' + esc(a.notice) + '</div>' + missingList(a) +
-      '<div class="ou-note">依据（已核证据）：' + (ev.length ? esc(ev.join('、')) : '无') + '</div>', ' id="ou-cm-first"');
+    ]) + '<div class="ou-notice ' + (a.notice.indexOf('暂缓') === 0 ? 'amber' : '') + '" id="ou-cm-notice">建议：' + esc(a.notice) + '</div>' + adviceItems(adv, 'ou-missing') +
+      '<div class="ou-note">依据（已核证据）：' + (ev.length ? esc(ev.join('、')) : '无') + '；首屏、候选卡与决定表单引用同一项建议。</div>', ' id="ou-cm-first"');
     var form = card('下一档决定', '<div class="ou-note" id="ou-cm-suggest">系统建议：' + esc(a.notice) + (sug ? '（对应「' + esc(Core.ACTION_LABEL[sug]) + '」）' : '') + '</div>' +
       '<div class="ou-radio" id="ou-cm-actions">' + Object.keys(ACT).map(function (k) { return '<label><input type="radio" name="ou-act" value="' + k + '"' + (k === (sug || 'wait') ? ' checked' : '') + '> ' + ACT[k] + (k === sug ? ' · 建议' : '') + '</label>'; }).join('') + '</div>' +
       '<label>理由<textarea id="ou-cm-reason" data-suggest="' + esc(sug || '') + '" data-adopt="' + esc(Core.adoptionReason(a.notice)) + '" placeholder="另选动作时，请写本人理由">' + esc(sug ? Core.adoptionReason(a.notice) : '') + '</textarea></label>' +
@@ -2637,9 +2675,11 @@ renderGapAgent();  // 弥补差距块数字引擎算
       return '<div class="ou-line" data-line="' + esc(h.line) + '"><b>' + esc(h.line) + '</b> 本人决定：' + esc(ACT[h.action]) + ' ' + ad + ' · 申请 ' + yuan(h.requestedAmount) + ' ' + st +
         (h.state !== 'approved' ? ' <button class="ou-mini" data-act="cm-sign" data-line="' + esc(h.line) + '" data-ver="' + cur.version + '">签认</button>' : '') +
         '<br><span class="ou-sub">当时系统建议：' + esc(h.suggestion ? h.suggestion.notice + '（净贡献 ' + h.suggestion.gain.map(signed).join('／') + '，' + h.suggestion.at.slice(5, 16).replace('T', ' ') + '）' : '无') + '</span>' +
+        (h.suggestion && h.suggestion.basis ? '<br><span class="ou-sub">当时依据：目标小区净销 ' + yuan(h.suggestion.basis.matched) + '，已投 ' + yuan(h.suggestion.basis.cost) + '，保本线 ' + (h.suggestion.line === 'UNKNOWN' ? 'UNKNOWN' : yuan(h.suggestion.line)) +
+          (h.suggestion.labor && h.suggestion.labor.length ? '，人工 ' + esc(h.suggestion.labor.map(function (x) { return x.state; }).join('、')) : '') + '；当时待核：' + esc((h.suggestion.items || []).map(function (x) { return x.what + '｜' + x.role + (x.material ? '（影响建议）' : ''); }).join('；') || '无') + '</span>' : '') +
         '<br><span class="ou-sub">理由：' + esc(h.reason) + '</span><br><span class="ou-sub">依据：' + esc(h.basisRefs.join('、') || '无') + ' · 版本：' + h.versions.map(function (v) { return 'v' + v.version + ' ' + v.state; }).join(' → ') + '</span></div>';
     }).join('') || '<div class="ou-empty">尚无决定</div>') + '</div>');
-    return first + candidateCard() + form + list + chainCard(false) + staffCard(false) + laborCard(false) + trailCard();
+    return first + candidateCard(adv) + form + list + chainCard(false) + staffCard(false) + laborCard(false) + trailCard();
   }
 
   function booksCard() {

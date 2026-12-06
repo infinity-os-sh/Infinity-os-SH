@@ -176,16 +176,15 @@
       '<div class="ou-btns"><button class="ou-mini ghost" data-act="fin-labor-separate" id="ou-labor-separate">更正为另行发生（凭证待核）</button><button class="ou-mini" data-act="fin-labor-verify" id="ou-labor-verify">核验劳务费凭证</button></div>' : '';
     return card('人力成本（引用原费用凭证）', body + form + '<div class="ou-note">已包含：只展示人数与工时，不另计；另行发生：须有已核凭证才计入，且只计一次；更正保留原记录与原因。</div>', ' id="ou-labor-card"');
   }
-  function candidateCard() {
-    var nc = ledger.nextCandidate(Object.assign({}, C, { at: Core.nowIso() })), cv = view();
-    var pend = cv.assessment.missingItems.concat(nc.staff.pending).concat(nc.staff.overlaps.map(function (o) { return { what: o.person + ' 班次 ' + o.shift + ' 时段重叠', role: '区域销售运营' }; }));
+  function candidateCard(adv) {
+    var nc = adv || adviceNow(), cv = view();
     return card('门店可购与实际用人 · 下一档候选', kv([
       ['门店缺口', nc.store.next.what.indexOf('维持陈列') === 0 ? '无（已核实到上架陈列）' : esc(nc.store.next.what) + '｜' + esc(nc.store.next.role), 'ou-cand-store'],
       ['货在哪', nc.store.where ? esc(WHERE[nc.store.where]) : 'UNKNOWN', 'ou-cand-where'],
       ['实际用人', nc.staff.employees + ' 名员工 · ' + nc.staff.visits + ' 人次 · ' + (nc.staff.hours === null ? '已知 ' + nc.staff.knownHours : nc.staff.hours) + ' 小时', 'ou-cand-staff'],
       ['已核成本', yuan(cv.finance.cost) + (nc.labor.length ? '（人工：' + esc(nc.labor.map(function (x) { return x.state; }).join('、')) + '）' : ''), 'ou-cand-cost']
-    ]) + '<div class="ou-missing" id="ou-cand-pending">' + (pend.length ? pend.map(function (m) { return '<div>待核：' + esc(m.what) + ' → <b>' + esc(m.role) + '</b></div>'; }).join('') : '<div>无待核项</div>') + '</div>' +
-      '<div class="ou-notice amber" id="ou-cand-action">候选动作：' + esc(Core.ACTION_LABEL[nc.action]) + ' — ' + esc(nc.text) + '</div>', ' id="ou-cand-card"');
+    ]) + adviceItems(nc, 'ou-cand-pending') +
+      '<div class="ou-notice amber" id="ou-cand-action">投资建议：' + esc(nc.notice) + '（对应「' + esc(Core.ACTION_LABEL[nc.action]) + '」）</div>', ' id="ou-cand-card"');
   }
   function nodeRows(p) {
     var n = p.nodes || {};
@@ -225,6 +224,13 @@
       card('原件与版本', costRows + baseRows || '<div class="ou-empty">尚未登记</div>') + allocCard() + laborCard(true) + trailCard() +
       card('预算回执通道测试', '<button class="ou-mini ghost" data-act="fin-fake-receipt" id="ou-fake-receipt">测试：业务端冒写预算回执</button><div class="ou-note">只有经认证的预算端通道（SIM-BUDGET）能写回执。</div>');
   }
+  function adviceItems(adv, id) {
+    if (!adv.items.length) return '<div class="ou-missing" id="' + id + '"><div>无待核项</div></div>';
+    return '<div class="ou-missing" id="' + id + '">' + adv.items.map(function (m) {
+      return '<div>' + (m.material ? tag('影响建议', 'red') : tag('不改变建议', '')) + ' 待核：' + esc(m.what) + ' → <b>' + esc(m.role) + '</b><br><span class="ou-sub">' + esc(m.effect) + '</span></div>';
+    }).join('') + '</div>';
+  }
+  function adviceNow() { return ledger.investmentAdvice(Object.assign({}, C, { at: Core.nowIso() })); }
   function missingList(a) {
     if (!a.missingItems.length) return '';
     return '<div class="ou-missing" id="ou-missing">' + a.missingItems.map(function (m) { return '<div>缺件：' + esc(m.what) + ' → 补证岗位：<b>' + esc(m.role) + '</b></div>'; }).join('') + '</div>';
@@ -241,9 +247,9 @@
   // ── ⑤ 城市经理：城市目标 → 小区 → SKU × 档期 ───────────────────────────
   var ACT = { repeat: '同规模再试', adjust: '调整', stop: '停止', wait: '先补证' };
   function panelCM() {
-    var cv = view(), a = cv.assessment, p = cv.pos;
+    var cv = view(), adv = adviceNow(), a = { notice: adv.notice, gain: adv.gain, line: adv.line }, p = cv.pos;
     var ev = ledger.verifiedEvidence().filter(function (x, i, arr) { return arr.indexOf(x) === i; });
-    var grant = grants()[0], sug = a.suggestedAction;
+    var grant = grants()[0], sug = adv.action;
     var head = '<div class="ou-crumb">' + esc(L(C.target)) + ' → ' + esc(L(C.community)) + ' → ' + esc(L(C.sku)) + ' × ' + esc(L(C.period)) + '</div>';
     var tgt = cv.target ? esc(cv.target.payload.targetRef) + ' v' + cv.target.version + '（' + esc(cv.target.payload.effectiveAt.slice(0, 10)) + ' 生效）' : '待补目标';
     if (cv.targetPending.length) tgt += '；' + cv.targetPending.map(function (e) { return 'v' + e.version + (e.payload.approvalRef ? ' 已批' : ' 未批') + '，' + esc(e.payload.effectiveAt.slice(0, 10)) + ' 生效（待生效）'; }).join('；');
@@ -253,8 +259,8 @@
       ['已核：目标小区净销', yuan(p.areas.matched || 0), 'ou-cm-matched'], ['其他小区', yuan(p.areas.other || 0)], ['待归属余额', yuan(p.areas.pending || 0), 'ou-cm-pending'], ['城市合计', yuan(p.city), 'ou-cm-city'],
       ['未核订单行', String(cv.unverified.length), 'ou-cm-unverified'],
       ['净贡献（基准 600／700）', signed(a.gain[0]) + '／' + signed(a.gain[1]), 'ou-cm-gain'], ['保本线', a.line === 'UNKNOWN' ? 'UNKNOWN' : yuan(a.line), 'ou-cm-line']
-    ]) + '<div class="ou-notice ' + (a.notice.indexOf('暂缓') === 0 ? 'amber' : '') + '" id="ou-cm-notice">建议：' + esc(a.notice) + '</div>' + missingList(a) +
-      '<div class="ou-note">依据（已核证据）：' + (ev.length ? esc(ev.join('、')) : '无') + '</div>', ' id="ou-cm-first"');
+    ]) + '<div class="ou-notice ' + (a.notice.indexOf('暂缓') === 0 ? 'amber' : '') + '" id="ou-cm-notice">建议：' + esc(a.notice) + '</div>' + adviceItems(adv, 'ou-missing') +
+      '<div class="ou-note">依据（已核证据）：' + (ev.length ? esc(ev.join('、')) : '无') + '；首屏、候选卡与决定表单引用同一项建议。</div>', ' id="ou-cm-first"');
     var form = card('下一档决定', '<div class="ou-note" id="ou-cm-suggest">系统建议：' + esc(a.notice) + (sug ? '（对应「' + esc(Core.ACTION_LABEL[sug]) + '」）' : '') + '</div>' +
       '<div class="ou-radio" id="ou-cm-actions">' + Object.keys(ACT).map(function (k) { return '<label><input type="radio" name="ou-act" value="' + k + '"' + (k === (sug || 'wait') ? ' checked' : '') + '> ' + ACT[k] + (k === sug ? ' · 建议' : '') + '</label>'; }).join('') + '</div>' +
       '<label>理由<textarea id="ou-cm-reason" data-suggest="' + esc(sug || '') + '" data-adopt="' + esc(Core.adoptionReason(a.notice)) + '" placeholder="另选动作时，请写本人理由">' + esc(sug ? Core.adoptionReason(a.notice) : '') + '</textarea></label>' +
@@ -270,9 +276,11 @@
       return '<div class="ou-line" data-line="' + esc(h.line) + '"><b>' + esc(h.line) + '</b> 本人决定：' + esc(ACT[h.action]) + ' ' + ad + ' · 申请 ' + yuan(h.requestedAmount) + ' ' + st +
         (h.state !== 'approved' ? ' <button class="ou-mini" data-act="cm-sign" data-line="' + esc(h.line) + '" data-ver="' + cur.version + '">签认</button>' : '') +
         '<br><span class="ou-sub">当时系统建议：' + esc(h.suggestion ? h.suggestion.notice + '（净贡献 ' + h.suggestion.gain.map(signed).join('／') + '，' + h.suggestion.at.slice(5, 16).replace('T', ' ') + '）' : '无') + '</span>' +
+        (h.suggestion && h.suggestion.basis ? '<br><span class="ou-sub">当时依据：目标小区净销 ' + yuan(h.suggestion.basis.matched) + '，已投 ' + yuan(h.suggestion.basis.cost) + '，保本线 ' + (h.suggestion.line === 'UNKNOWN' ? 'UNKNOWN' : yuan(h.suggestion.line)) +
+          (h.suggestion.labor && h.suggestion.labor.length ? '，人工 ' + esc(h.suggestion.labor.map(function (x) { return x.state; }).join('、')) : '') + '；当时待核：' + esc((h.suggestion.items || []).map(function (x) { return x.what + '｜' + x.role + (x.material ? '（影响建议）' : ''); }).join('；') || '无') + '</span>' : '') +
         '<br><span class="ou-sub">理由：' + esc(h.reason) + '</span><br><span class="ou-sub">依据：' + esc(h.basisRefs.join('、') || '无') + ' · 版本：' + h.versions.map(function (v) { return 'v' + v.version + ' ' + v.state; }).join(' → ') + '</span></div>';
     }).join('') || '<div class="ou-empty">尚无决定</div>') + '</div>');
-    return first + candidateCard() + form + list + chainCard(false) + staffCard(false) + laborCard(false) + trailCard();
+    return first + candidateCard(adv) + form + list + chainCard(false) + staffCard(false) + laborCard(false) + trailCard();
   }
 
   function booksCard() {
