@@ -4,12 +4,14 @@ ICA 小区投资 v1.1 · 五岗端到端（从正常页面入口操作）
 设备：Playwright Chromium + iPhone 13 / iPad Pro 11（竖、横）设备仿真 —— 属模拟器测试，不是 Safari 引擎，不是真机。
 数据：全部 ASSUMPTION（沙箱底账存浏览器本机 localStorage）。
 """
-import json, sys, time, pathlib
+import json, os, sys, time, pathlib
 from playwright.sync_api import sync_playwright, expect
 
 BASE, OUT = sys.argv[1].rstrip('/'), pathlib.Path(sys.argv[2])
 OUT.mkdir(parents=True, exist_ok=True)
 log, shots = [], []
+ICA_PAGE = os.environ.get('OU_ICA_PAGE', 'ica-v35-0601-wired.html')
+MOD_PAGE = os.environ.get('OU_MOD_PAGE', 'ou-community-invest.html')
 
 
 def rec(step, expected, actual):
@@ -34,14 +36,14 @@ def msg(page):
 
 
 def ica_login(page, login_id):
-    page.goto(f'{BASE}/ica-v35-0601-wired.html', wait_until='domcontentloaded')
+    page.goto(f'{BASE}/{ICA_PAGE}', wait_until='domcontentloaded')
     page.locator('#icaCbId').fill(login_id)
     page.locator('#icaCbGo').click()
     expect(page.locator('#ouIcaTask')).to_be_visible()
 
 
 def mod_login(page, login_id, tab=None):
-    page.goto(f'{BASE}/ou-community-invest.html' + (f'?tab={tab}' if tab else ''), wait_until='domcontentloaded')
+    page.goto(f'{BASE}/{MOD_PAGE}' + (f'?tab={tab}' if tab else ''), wait_until='domcontentloaded')
     page.wait_for_function("document.getElementById('who').textContent!=='' ")
     if not page.locator('#login').is_visible() and login_id not in text(page, '#who'):
         logout(page)  # 同源会话是别的岗位：先切换
@@ -258,6 +260,6 @@ with sync_playwright() as p:
     browser.close()
 
 res = {'classification': 'ASSUMPTION', 'device': 'Playwright Chromium 设备仿真（iPhone 13；iPad Pro 11 竖／横）——模拟器测试，非 Safari 引擎、非真机',
-       'base': BASE, 'ranAt': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'passed': sum(1 for x in log if x.get('pass')), 'steps': log, 'screenshots': shots}
+       'base': BASE, 'pages': [ICA_PAGE, MOD_PAGE], 'ranAt': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'passed': sum(1 for x in log if x.get('pass')), 'steps': log, 'screenshots': shots}
 (OUT / 'e2e_result.json').write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding='utf-8')
 print(json.dumps({'passed': res['passed'], 'screenshots': len(shots)}, ensure_ascii=False))
