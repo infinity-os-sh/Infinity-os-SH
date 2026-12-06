@@ -32,6 +32,7 @@
   function seq(prefix) { ledger.state.seq++; ledger.persist(); return prefix + '-' + ledger.state.seq; }
   function ctx(over) { return Object.assign({}, C, over || {}); }
   function sess() { return App.session ? { person: App.session.person } : null; }
+  function view() { return ledger.cityView(Object.assign({}, C, { at: Core.nowIso() })); }
   function stamp() { return Core.nowIso(); }
   function say(kind, text) { App.msg = { kind: kind, text: text }; }
 
@@ -53,13 +54,13 @@
   function assumption() { return '<div class="ou-note">沙箱 · 全部业务数字 ASSUMPTION · 真实四账/Target Graph/Budget Machine 回传 UNKNOWN</div>'; }
 
   function taskCard() {
-    var t = ledger.taskOf(C.task), tg = ledger.latest(function (e) { return e.eventType === 'target'; })[0];
+    var t = ledger.taskOf(C.task), tg = ledger.targetAsOf(C.target, Core.nowIso()).effective;
     var touch = ledger.latest(function (e) { return e.eventType === 'channel'; });
     return card('原任务 · ' + esc(C.task), kv([
       ['上级目标', esc(L(C.target)) + (tg ? '（生效 ' + esc(tg.payload.effectiveAt.slice(0, 10)) + '）' : '（待补目标）')],
       ['本次要交付', esc(t ? t.payload.action : '—')],
       ['目标小区', esc(L(C.community))], ['SKU × 档期', esc(L(C.sku)) + ' × ' + esc(L(C.period))],
-      ['执行人', esc(t ? t.payload.assignee : '—')], ['结果截止', esc(t && t.payload.resultDue ? t.payload.resultDue.replace('T', ' ').slice(0, 16) : '—')],
+      ['执行人', esc(ledger.assigneesOf(C.task).join('、') || '—')], ['结果截止', esc(t && t.payload.resultDue ? t.payload.resultDue.replace('T', ' ').slice(0, 16) : '—')],
       ['后续购买触点', touch.length ? touch.map(function (e) { return esc(e.context.channel + '·' + L(e.context.node)); }).join('；') : '渠道负责人未落实']
     ]), ' id="ou-task-card"');
   }
@@ -113,7 +114,7 @@
     ]);
   }
   function panelOPS() {
-    var p = ledger.projectPOS(), v = ledger.verifiedLines(), cf = p.conflicts.concat(ledger.state.conflicts);
+    var cv = view(), p = cv.pos, v = ledger.verifiedLines(), cf = cv.conflicts;
     var lines = p.lines.map(function (l) {
       var st = l.kind === 'refund' ? tag('退款冲减 ' + esc(l.original), 'amber') : v[l.key] === 'verified' ? tag('已核', 'green') : v[l.key] === 'returned' ? tag('退回补证', 'red') : tag('待核', 'amber');
       var btn = l.kind === 'sale' && v[l.key] !== 'verified' ? ' <button class="ou-mini" data-act="ops-verify" data-key="' + esc(l.key) + '">核对</button><button class="ou-mini ghost" data-act="ops-return" data-key="' + esc(l.key) + '">退回</button>' : '';
@@ -122,15 +123,38 @@
     var ful = p.fulfils.map(function (f) { return '<div class="ou-line">履约 ' + esc(f.key.replace('SIM-TX-', '')) + ' ' + yuan(f.amount) + ' @ ' + esc(L(f.node)) + ' → ' + (f.countedWith ? '与成交同一交易键，只计一次' : tag('无对应成交，待核', 'amber')) + '</div>'; }).join('');
     return card('待核清单 · POS 导入', '<div class="ou-btns"><button class="ou-btn" data-act="ops-import" id="ou-ops-import">导入 POS 样例（04 七行）</button>' +
       '<button class="ou-btn ghost" data-act="ops-resend" id="ou-ops-resend">整批重送</button></div>' +
-      '<div class="ou-btns"><button class="ou-mini ghost" data-act="ops-alt710" id="ou-ops-alt710">注入：同交易键履约报 710</button><button class="ou-mini ghost" data-act="ops-same610" id="ou-ops-same610">注入：同来源行改报 610</button></div>') +
-      card('小区归属与城市合计', posSummary(p) + '<div class="ou-note">日合计 = 小区归属合计 = 城市合计；待归属余额单列，不猜测匹配。</div>', ' id="ou-pos-summary"') +
+      '<div class="ou-btns"><button class="ou-mini ghost" data-act="ops-alt710" id="ou-ops-alt710">注入：同交易键履约报 710</button><button class="ou-mini ghost" data-act="ops-same610" id="ou-ops-same610">注入：同来源行改报 610</button>' +
+      '<button class="ou-mini ghost" data-act="ops-c02" id="ou-ops-c02">注入：同一成交又被另一小区报</button><button class="ou-mini ghost" data-act="ops-xrefund" id="ou-ops-xrefund">注入：跨档退款 50（12-03 指回 S4）</button></div>') +
+      card('小区归属与城市合计（本档 ' + esc(L(C.period)) + '）', posSummary(p) + nodeRows(p) + '<div class="ou-note">日合计 = 小区归属合计 = 城市合计；待归属余额单列，不猜测匹配。同一门店服务多个小区，城市只按原单行计一次。</div>', ' id="ou-pos-summary"') +
+      (p.otherPeriods.length ? card('其他档期（按实际退款期冲减）', '<div id="ou-other-periods">' + p.otherPeriods.map(function (l) { return '<div class="ou-line">' + esc(l.period) + ' · ' + esc(l.day) + ' · ' + esc(l.key.replace('SIM-TX-', '')) + ' ' + yuan(l.amount) + (l.original ? ' → 指回原成交 ' + esc(l.original) + '（' + esc(l.originalPeriod) + ' ' + esc(l.originalDay) + '，归属 ' + esc(L(l.area)) + '）' : '') + '</div>'; }).join('') + '</div>') : '') +
+      deliveryCard() +
       card('原单行（成交与退款）', p.lines.length ? '<table class="ou-tbl" id="ou-pos-table"><tr><th>交易键</th><th>有效日</th><th>渠道</th><th>归属</th><th>金额</th><th>核验</th></tr>' + lines + '</table>' + ful : '<div class="ou-empty">尚未导入</div>') +
-      card('冲突与待核（' + cf.length + '）', '<div id="ou-conflicts">' + (cf.map(function (c) { return '<div class="ou-line">' + tag('待核', 'red') + ' ' + esc(c.key) + '：已接收 ' + yuan(c.old) + '，新报 ' + yuan(c.incoming) + '（保留已接收值）</div>'; }).join('') || '<div class="ou-empty">无</div>') + '</div>');
+      card('冲突与待核（' + cf.length + '）', '<div id="ou-conflicts">' + (cf.map(function (c) { return '<div class="ou-line">' + tag('待核', 'red') + ' ' + esc(c.key) + (c.kind === '归属冲突' ? '（归属冲突）：已接收 ' + esc(c.old) + '，新报 ' + esc(c.incoming) + '（金额只计一次，归属待核）' : '：已接收 ' + yuan(c.old) + '，新报 ' + yuan(c.incoming) + '（保留已接收值）') + '</div>'; }).join('') || '<div class="ou-empty">无</div>') + '</div>');
   }
 
   // ── ④ 财务：投入、漏损、可比基准与增量贡献 ────────────────────────────
+  function nodeRows(p) {
+    var n = p.nodes || {};
+    return Object.keys(n).map(function (k) {
+      var cm = n[k].communities, ks = Object.keys(cm);
+      return '<div class="ou-note" id="ou-node-' + esc(k) + '">门店 ' + esc(L(k)) + ' 服务 ' + ks.length + ' 个归属：' + ks.map(function (c) { return esc(L(c)) + ' ' + yuan(cm[c]); }).join('，') + '；门店合计 ' + yuan(n[k].city) + '（全部档期）</div>';
+    }).join('');
+  }
+  function deliveryCard() {
+    var d = ledger.deliveryView(C.task);
+    return card('多人交付（分别核验；销售只汇总一次）', '<div id="ou-deliveries">' + d.map(function (x) {
+      var st = x.verdict === 'verified' ? tag('交付已核', 'green') : x.verdict === 'returned' ? tag('交付退回', 'red') : x.verdict === 'submitted' ? tag('已提交待核', 'amber') : tag('未提交', '');
+      var btn = x.verdict === 'submitted' ? ' <button class="ou-mini" data-act="ops-verp" data-p="' + esc(x.person) + '" data-v="verified">核验交付</button><button class="ou-mini ghost" data-act="ops-verp" data-p="' + esc(x.person) + '" data-v="returned">退回</button>' : '';
+      return '<div class="ou-line" data-person="' + esc(x.person) + '">' + esc(x.person) + ' ' + st + btn + '</div>';
+    }).join('') + '</div>');
+  }
+  function allocCard() {
+    var v = ledger.allocationView('SHARED-DISPLAY-WSC');
+    return card('共享陈列费分摊（下一档 SIM-D3-D4）', (v.original ? kv([['原费用', yuan(v.total), 'ou-alloc-total']].concat(Object.keys(v.allocated).map(function (k) { return ['分摊 ' + esc(L(k)), yuan(v.allocated[k])]; })).concat([['待分摊余额', yuan(v.unallocated), 'ou-alloc-rest'], ['分摊合计＋余额', yuan(v.allocatedSum + (v.unallocated || 0)), 'ou-alloc-sum'], ['状态', esc(v.state), 'ou-alloc-state']])) : '<div class="ou-empty">尚未登记</div>') +
+      '<button class="ou-mini ghost" data-act="fin-alloc" id="ou-fin-alloc">登记样例：原费用 300，吴所村 120、NJ-C02 90</button><div class="ou-note">共享原费用不直接计入任何小区；本小区只计分到的份额。下一档样例，不影响本档决定。</div>', ' id="ou-alloc"');
+  }
   function panelFIN() {
-    var cv = ledger.cityView(C), fi = cv.finance, a = cv.assessment;
+    var cv = view(), fi = cv.finance, a = cv.assessment;
     var costRows = fi.costs.map(function (e) { return '<div class="ou-line">' + esc(e.payload.costLine) + ' · ' + esc(e.payload.category) + ' · ' + (e.payload.amount === null ? tag('原件已撤', 'red') : yuan(e.payload.amount)) + ' · v' + e.version + '</div>'; }).join('');
     var baseRows = fi.baselines.map(function (e) { return '<div class="ou-line">' + esc(e.payload.windowRef) + ' · 无活动净销 ' + (e.payload.netSales === null ? tag('原件缺失', 'red') : yuan(e.payload.netSales)) + ' · ' + esc(e.payload.comparison) + ' · 漏损 ' + (e.payload.leakage === null ? tag('原件已撤', 'red') : yuan(e.payload.leakage)) + ' · v' + e.version + '</div>'; }).join('');
     return card('登记投入与基准（财务核验）',
@@ -144,7 +168,7 @@
         ['双基准', a.double, 'ou-double']
       ]) + '<div class="ou-notice ' + (a.notice.indexOf('暂缓') === 0 ? 'amber' : '') + '" id="ou-fin-notice">' + esc(a.notice) + '</div>' + missingList(a)) +
       card('逐项撤证（演示缺件定位）', '<div class="ou-btns"><button class="ou-mini ghost" data-act="fin-drop-cost" id="ou-drop-cost">撤投入原件</button><button class="ou-mini ghost" data-act="fin-drop-loss" id="ou-drop-loss">撤漏损原件</button><button class="ou-mini ghost" data-act="fin-drop-base" id="ou-drop-base">撤可比基准 W2</button><button class="ou-mini" data-act="fin-restore" id="ou-fin-restore">补回原件</button></div><div class="ou-note">撤证写新版本（previousRef 指回原行），历史保留。</div>') +
-      card('原件与版本', costRows + baseRows || '<div class="ou-empty">尚未登记</div>') + trailCard() +
+      card('原件与版本', costRows + baseRows || '<div class="ou-empty">尚未登记</div>') + allocCard() + trailCard() +
       card('预算回执通道测试', '<button class="ou-mini ghost" data-act="fin-fake-receipt" id="ou-fake-receipt">测试：业务端冒写预算回执</button><div class="ou-note">只有经认证的预算端通道（SIM-BUDGET）能写回执。</div>');
   }
   function missingList(a) {
@@ -163,29 +187,36 @@
   // ── ⑤ 城市经理：城市目标 → 小区 → SKU × 档期 ───────────────────────────
   var ACT = { repeat: '同规模再试', adjust: '调整', stop: '停止', wait: '先补证' };
   function panelCM() {
-    var cv = ledger.cityView(C), a = cv.assessment, p = cv.pos;
-    var drafts = ledger.latest(function (e) { return e.eventType === 'decision' && e.context.task === C.task; }).sort(function (x, y) { return (parseInt(y.sourceLine.replace(/\D/g, ''), 10) || 0) - (parseInt(x.sourceLine.replace(/\D/g, ''), 10) || 0); });
+    var cv = view(), a = cv.assessment, p = cv.pos;
     var ev = ledger.verifiedEvidence().filter(function (x, i, arr) { return arr.indexOf(x) === i; });
-    var grant = grants()[0];
+    var grant = grants()[0], sug = a.suggestedAction;
     var head = '<div class="ou-crumb">' + esc(L(C.target)) + ' → ' + esc(L(C.community)) + ' → ' + esc(L(C.sku)) + ' × ' + esc(L(C.period)) + '</div>';
+    var tgt = cv.target ? esc(cv.target.payload.targetRef) + ' v' + cv.target.version + '（' + esc(cv.target.payload.effectiveAt.slice(0, 10)) + ' 生效）' : '待补目标';
+    if (cv.targetPending.length) tgt += '；' + cv.targetPending.map(function (e) { return 'v' + e.version + (e.payload.approvalRef ? ' 已批' : ' 未批') + '，' + esc(e.payload.effectiveAt.slice(0, 10)) + ' 生效（待生效）'; }).join('；');
     var first = card('小区投资 · 第一屏', head + kv([
-      ['目标', cv.target ? esc(cv.target.payload.targetRef) + '（生效 ' + esc(cv.target.payload.effectiveAt.slice(0, 10)) + '）' : '待补目标'],
+      ['目标（按查看时点）', tgt, 'ou-cm-target'],
       ['已投', yuan(cv.finance.cost), 'ou-cm-cost'],
       ['已核：目标小区净销', yuan(p.areas.matched || 0), 'ou-cm-matched'], ['其他小区', yuan(p.areas.other || 0)], ['待归属余额', yuan(p.areas.pending || 0), 'ou-cm-pending'], ['城市合计', yuan(p.city), 'ou-cm-city'],
       ['未核订单行', String(cv.unverified.length), 'ou-cm-unverified'],
       ['净贡献（基准 600／700）', signed(a.gain[0]) + '／' + signed(a.gain[1]), 'ou-cm-gain'], ['保本线', a.line === 'UNKNOWN' ? 'UNKNOWN' : yuan(a.line), 'ou-cm-line']
     ]) + '<div class="ou-notice ' + (a.notice.indexOf('暂缓') === 0 ? 'amber' : '') + '" id="ou-cm-notice">建议：' + esc(a.notice) + '</div>' + missingList(a) +
       '<div class="ou-note">依据（已核证据）：' + (ev.length ? esc(ev.join('、')) : '无') + '</div>', ' id="ou-cm-first"');
-    var form = card('下一档决定', '<div class="ou-radio" id="ou-cm-actions">' + Object.keys(ACT).map(function (k, i) { return '<label><input type="radio" name="ou-act" value="' + k + '"' + (k === 'wait' ? ' checked' : '') + '> ' + ACT[k] + '</label>'; }).join('') + '</div>' +
-      '<label>理由<textarea id="ou-cm-reason">两个基准跨保本线（+20／−20），先补齐可比基准再定。</textarea></label>' +
-      '<div class="ou-row"><label>下一复核<input id="ou-cm-review" type="date" value="2026-12-20"></label><label>申请金额（下一档）<input id="ou-cm-amount" type="number" value="180"></label></div>' +
+    var form = card('下一档决定', '<div class="ou-note" id="ou-cm-suggest">系统建议：' + esc(a.notice) + (sug ? '（对应「' + esc(Core.ACTION_LABEL[sug]) + '」）' : '') + '</div>' +
+      '<div class="ou-radio" id="ou-cm-actions">' + Object.keys(ACT).map(function (k) { return '<label><input type="radio" name="ou-act" value="' + k + '"' + (k === (sug || 'wait') ? ' checked' : '') + '> ' + ACT[k] + (k === sug ? ' · 建议' : '') + '</label>'; }).join('') + '</div>' +
+      '<label>理由<textarea id="ou-cm-reason" data-suggest="' + esc(sug || '') + '" data-adopt="' + esc(Core.adoptionReason(a.notice)) + '" placeholder="另选动作时，请写本人理由">' + esc(sug ? Core.adoptionReason(a.notice) : '') + '</textarea></label>' +
+      '<div class="ou-row"><label>下一复核<input id="ou-cm-review" type="date" value="2026-12-20"></label><label>申请金额（下一档）<input id="ou-cm-amount" type="number" value="' + (sug === 'wait' || sug === 'stop' ? 0 : 180) + '"></label></div>' +
       '<div class="ou-row"><label>授权引用<input id="ou-cm-auth" value="SIM-AUTH"></label><label>依据引用<input id="ou-cm-basis" value="' + esc(ev.join(',')) + '"></label></div>' +
       '<div class="ou-btns"><button class="ou-btn ghost" data-act="cm-draft" id="ou-cm-draft">保存决定（待签认）</button></div>' +
-      '<div class="ou-note">当前授权：' + esc(grant.id) + '，截至 ' + esc(grant.end) + '，限额 ' + yuan(grant.cap) + '（测试夹具：' + esc(SB.FIXTURES[fixture()].label) + '）。签认只形成模拟经营决定，不触发预算授权与支付。</div>');
-    var list = card('决定记录', '<div id="ou-cm-decisions">' + (drafts.map(function (d) {
-      var st = d.payload.state === 'approved' ? tag('已签认（模拟）', 'green') : tag('待签认', 'amber');
-      return '<div class="ou-line"><b>' + esc(d.sourceLine) + '</b> ' + esc(ACT[d.payload.action]) + ' · 申请 ' + yuan(d.payload.requestedAmount) + ' · v' + d.version + ' ' + st +
-        (d.payload.state !== 'approved' ? ' <button class="ou-mini" data-act="cm-sign" data-line="' + esc(d.sourceLine) + '" data-ver="' + d.version + '">签认</button>' : '') + '<br><span class="ou-sub">' + esc(d.payload.reason) + '</span></div>';
+      '<div class="ou-note">采纳建议时理由自动带出建议原文；另选动作须写本人理由，不能沿用建议理由。保存时留存当时的系统建议快照。当前授权：' + esc(grant.id) + '，截至 ' + esc(grant.end) + '，限额 ' + yuan(grant.cap) + '（测试夹具：' + esc(SB.FIXTURES[fixture()].label) + '）。签认只形成模拟经营决定，不触发预算授权与支付。</div>');
+    var hist = ledger.decisionHistory(C);
+    var list = card('决定历史（当时建议 · 本人决定 · 理由 · 依据）', '<div id="ou-cm-decisions">' + (hist.map(function (h) {
+      var st = h.state === 'approved' ? tag('已签认（模拟）', 'green') : tag('待签认', 'amber');
+      var ad = h.adopted === null ? tag('无建议快照（旧版保存）', 'red') : h.adopted ? tag('采纳建议', 'green') : tag('另选', 'amber');
+      var cur = hist && h.versions[h.versions.length - 1];
+      return '<div class="ou-line" data-line="' + esc(h.line) + '"><b>' + esc(h.line) + '</b> 本人决定：' + esc(ACT[h.action]) + ' ' + ad + ' · 申请 ' + yuan(h.requestedAmount) + ' ' + st +
+        (h.state !== 'approved' ? ' <button class="ou-mini" data-act="cm-sign" data-line="' + esc(h.line) + '" data-ver="' + cur.version + '">签认</button>' : '') +
+        '<br><span class="ou-sub">当时系统建议：' + esc(h.suggestion ? h.suggestion.notice + '（净贡献 ' + h.suggestion.gain.map(signed).join('／') + '，' + h.suggestion.at.slice(5, 16).replace('T', ' ') + '）' : '无') + '</span>' +
+        '<br><span class="ou-sub">理由：' + esc(h.reason) + '</span><br><span class="ou-sub">依据：' + esc(h.basisRefs.join('、') || '无') + ' · 版本：' + h.versions.map(function (v) { return 'v' + v.version + ' ' + v.state; }).join(' → ') + '</span></div>';
     }).join('') || '<div class="ou-empty">尚无决定</div>') + '</div>');
     return first + form + list + trailCard();
   }
@@ -219,7 +250,7 @@
     if (tab === 'xl') {
       if (s.role === '美顾') return panelBA().split('<div class="ou-card"').slice(-1).map(function (x) { return '<div class="ou-card"' + x; })[0] + booksCard();
       if (s.role === '渠道负责人') return panelCH() + booksCard();
-      if (s.role === '区域销售运营') { var p = ledger.projectPOS(); return card('POS 一本账', posSummary(p)) + booksCard(); }
+      if (s.role === '区域销售运营') { var p = view().pos; return card('POS 一本账（本档）', posSummary(p) + nodeRows(p)) + booksCard(); }
       return trailCard() + booksCard();
     }
     if (tab === 'xd' && ['区域销售运营', '财务', '城市经理'].indexOf(s.role) >= 0) return card('店内', '<div class="ou-note">本岗没有店内动作；店内由美顾登记体验、渠道负责人落实触点。</div>') + booksCard();
@@ -279,6 +310,27 @@
       report(ledger.write(sess(), e), '已接收另一来源的履约 710；与成交 700 同键异额，已列入待核，合计不变');
     },
     'ops-same610': function () { var e = SB.posEvents(Core, App.session.person)[0]; e.payload.amount = 610; report(ledger.write(sess(), e), ''); },
+    'ops-c02': function () {
+      var e = SB.posEvents(Core, App.session.person)[0]; e.id = 'SIM-E1-C02'; e.sourceSystem = 'SIM-POS-C02'; e.sourceLine = 'SRC-1-C02'; e.context.community = 'NJ-C02';
+      report(ledger.write(sess(), e), '已接收另一小区对同一成交的报送；城市只计一次，归属冲突列入待核');
+    },
+    'ops-xrefund': function () {
+      var e = SB.posEvents(Core, App.session.person)[5]; e.id = 'SIM-E8'; e.sourceLine = 'SRC-8'; e.context.period = 'SIM-D3-D4'; e.context.channel = 'O2O';
+      Object.assign(e.payload, { orderLine: 'NJ-R2', originalLine: 'SIM-TX-NJ-S4', amount: 50, effectiveDay: '2026-12-03', saleChannel: 'O2O', tradeLineKey: 'SIM-TX-NJ-R2' });
+      report(ledger.write(sess(), e), '跨档退款 50 已记入 12-03（下一档），指回原成交 SIM-TX-NJ-S4；本档合计不变');
+    },
+    'ops-verp': function (el) {
+      var p = el.getAttribute('data-p'), v = el.getAttribute('data-v'), cur = ledger.current('SIM-OPSV', 'VERP-' + p, 'delivery'), n = seq('VERP');
+      report(ledger.write(sess(), Core.makeEvent({ id: 'SIM-' + n, version: cur ? cur.version + 1 : 1, previousRef: cur ? cur.id : null, sourceSystem: 'SIM-OPSV', sourceLine: 'VERP-' + p, eventType: 'delivery', context: ctx({ community: null }), actorRole: '区域销售运营', actorPerson: App.session.person, observedAt: stamp(),
+        payload: { taskRef: C.task, personRef: p, orderRef: null, verdict: v } })), (v === 'verified' ? '已核验 ' : '已退回 ') + p + ' 的交付');
+    },
+    'fin-alloc': function () {
+      var nx = { period: 'SIM-D3-D4' }, w = function (line, community, amount, alloc) {
+        return ledger.write(sess(), Core.makeEvent({ id: 'SIM-' + line, sourceSystem: 'SIM-FIN', sourceLine: line, eventType: 'cost', context: ctx(Object.assign({ community: community }, nx)), actorRole: '财务', actorPerson: App.session.person, observedAt: stamp(), payload: { costLine: line, category: 'trade', amount: amount, allocationRef: alloc } }));
+      };
+      var r = [w('SHARED-DISPLAY-WSC', null, 300, null), w('ALLOC-WSC-C01', 'NJ-C01', 120, 'SHARED-DISPLAY-WSC'), w('ALLOC-WSC-C02', 'NJ-C02', 90, 'SHARED-DISPLAY-WSC')];
+      say(r.every(function (x) { return x.ok; }) ? 'ok' : 'warn', '共享陈列费样例：' + r.map(function (x) { return x.result; }).join('／'));
+    },
     'ops-verify': function (el) { verdict(el.getAttribute('data-key'), 'verified'); },
     'ops-return': function (el) { verdict(el.getAttribute('data-key'), 'returned'); },
     'fin-save': function () {
@@ -303,8 +355,10 @@
     'cm-draft': function () {
       var n = seq('DEC'), act = (root.document.querySelector('input[name="ou-act"]:checked') || {}).value || 'wait';
       var basis = (val('ou-cm-basis') || '').split(/[,，\s]+/).filter(Boolean);
-      report(ledger.write(sess(), Core.makeEvent({ id: 'SIM-' + n + '-v1', sourceSystem: 'SIM-ICA', sourceLine: n, eventType: 'decision', context: ctx(), actorRole: '城市经理', actorPerson: App.session.person, observedAt: stamp(),
-        payload: { action: act, basisRefs: basis, reason: val('ou-cm-reason') || '（未填）', nextReview: val('ou-cm-review') ? val('ou-cm-review') + 'T10:00:00+08:00' : null, authorityRef: val('ou-cm-auth') || null, state: 'submitted', requestedAmount: num('ou-cm-amount') } })), '决定已保存，待签认：' + ACT[act]);
+      var r = ledger.draftDecision(sess(), { line: n, ctx: Object.assign({}, C, { at: Core.nowIso() }), action: act, reason: val('ou-cm-reason'), basisRefs: basis,
+        nextReview: val('ou-cm-review') ? val('ou-cm-review') + 'T10:00:00+08:00' : null, authorityRef: val('ou-cm-auth') || null, requestedAmount: num('ou-cm-amount') });
+      if (r.ok) say('ok', '决定已保存，待签认：' + ACT[act] + (r.adopted ? '（采纳系统建议）' : '（另选，已记录本人理由与当时建议）'));
+      else say('err', '未保存：' + r.reason);
     },
     'cm-sign': function (el) {
       var r = ledger.sign(sess(), el.getAttribute('data-line'), Core.nowIso().slice(0, 10), Number(el.getAttribute('data-ver')));
@@ -340,6 +394,15 @@
       var f = acts[t.getAttribute('data-act')];
       if (!f) return;
       ev.preventDefault(); f(t); App.render();
+    });
+    el.addEventListener('change', function (ev) {
+      var t = ev.target; if (!t || t.name !== 'ou-act') return;
+      var r = root.document.getElementById('ou-cm-reason'), amt = root.document.getElementById('ou-cm-amount');
+      if (!r) return;
+      var sug = r.getAttribute('data-suggest'), adopt = r.getAttribute('data-adopt');
+      if (t.value === sug) r.value = adopt;
+      else if (r.value === adopt || !r.value) { r.value = ''; r.placeholder = '另选「' + ACT[t.value] + '」：请写本人理由（系统建议是' + (sug ? '「' + ACT[sug] + '」' : '无') + '）'; }
+      if (amt) amt.value = (t.value === 'wait' || t.value === 'stop') ? 0 : 180;
     });
     App.render();
   };

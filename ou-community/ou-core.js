@@ -83,25 +83,37 @@
       if (received.has(ref)) { var prev = received.get(ref); if (!same(prev, r)) diff(ref, prev.payload.amount, p.amount); return; }
       received.set(ref, r);
       if (p.kind === 'refund') { if (!returns.has(k)) returns.set(k, r); else if (returns.get(k).payload.amount !== p.amount) diff(k, returns.get(k).payload.amount, p.amount); return; }
-      if (p.kind === 'sale') { if (!sales.has(k)) sales.set(k, r); else if (sales.get(k).payload.amount !== p.amount) diff(k, sales.get(k).payload.amount, p.amount); }
+      if (p.kind === 'sale') {
+        if (!sales.has(k)) sales.set(k, r);
+        else if (sales.get(k).payload.amount !== p.amount) diff(k, sales.get(k).payload.amount, p.amount);
+        else if (sales.get(k).payload.areaStatus !== p.areaStatus || sales.get(k).context.community !== r.context.community) conflicts.push({ key: k, old: sales.get(k).context.community || sales.get(k).payload.areaStatus, incoming: r.context.community || p.areaStatus, state: '待核', kind: '归属冲突' });
+      }
     });
     received.forEach(function (r) {
       var p = r.payload;
       if (p.kind === 'fulfil' && sales.has(p.tradeLineKey) && sales.get(p.tradeLineKey).payload.amount !== p.amount) diff(p.tradeLineKey, sales.get(p.tradeLineKey).payload.amount, p.amount);
     });
-    function post(day, area, amount) { days[day] = (days[day] || 0) + amount; areas[area] = (areas[area] || 0) + amount; }
+    var periods = {}, nodes = {};
+    function post(day, area, amount, period, node, community) {
+      days[day] = (days[day] || 0) + amount; areas[area] = (areas[area] || 0) + amount;
+      var b = periods[period] || (periods[period] = { days: {}, areas: {}, city: 0 });
+      b.days[day] = (b.days[day] || 0) + amount; b.areas[area] = (b.areas[area] || 0) + amount; b.city += amount;
+      var n = nodes[node] || (nodes[node] = { city: 0, communities: {} });
+      n.city += amount; var ck = community || '待归属'; n.communities[ck] = (n.communities[ck] || 0) + amount;
+    }
     var refunded = new Map(), lines = [];
-    sales.forEach(function (r) { post(r.payload.effectiveDay, r.payload.areaStatus, r.payload.amount); lines.push({ key: r.payload.tradeLineKey, kind: 'sale', amount: r.payload.amount, day: r.payload.effectiveDay, area: r.payload.areaStatus, channel: r.payload.saleChannel, node: r.payload.fulfilNode, source: refOf(r) }); });
+    sales.forEach(function (r) { post(r.payload.effectiveDay, r.payload.areaStatus, r.payload.amount, r.context.period, r.payload.fulfilNode, r.context.community); lines.push({ key: r.payload.tradeLineKey, kind: 'sale', amount: r.payload.amount, day: r.payload.effectiveDay, period: r.context.period, area: r.payload.areaStatus, community: r.context.community, channel: r.payload.saleChannel, node: r.payload.fulfilNode, source: refOf(r) }); });
     returns.forEach(function (r) {
       var p = r.payload, orig = sales.get(p.originalLine), sum = (refunded.get(p.originalLine) || 0) + p.amount;
       if (!orig || sum > orig.payload.amount) { diff(p.originalLine, orig ? orig.payload.amount : null, p.amount); return; }
-      refunded.set(p.originalLine, sum); post(p.effectiveDay, orig.payload.areaStatus, -p.amount);
-      lines.push({ key: p.tradeLineKey, kind: 'refund', amount: -p.amount, day: p.effectiveDay, area: orig.payload.areaStatus, channel: p.saleChannel, node: p.fulfilNode, original: p.originalLine, source: refOf(r) });
+      // 退款按实际退款期冲减（退款行自己的有效日与档期），归属沿用原成交行，并指回原成交键
+      refunded.set(p.originalLine, sum); post(p.effectiveDay, orig.payload.areaStatus, -p.amount, r.context.period, orig.payload.fulfilNode, orig.context.community);
+      lines.push({ key: p.tradeLineKey, kind: 'refund', amount: -p.amount, day: p.effectiveDay, period: r.context.period, originalPeriod: orig.context.period, originalDay: orig.payload.effectiveDay, area: orig.payload.areaStatus, community: orig.context.community, channel: p.saleChannel, node: p.fulfilNode, original: p.originalLine, source: refOf(r) });
     });
     var fulfils = [];
     received.forEach(function (r) { if (r.payload.kind === 'fulfil') fulfils.push({ key: r.payload.tradeLineKey, amount: r.payload.amount, node: r.payload.fulfilNode, countedWith: sales.has(r.payload.tradeLineKey) ? r.payload.tradeLineKey : null, source: refOf(r) }); });
     var city = Object.keys(days).reduce(function (a, d) { return a + days[d]; }, 0);
-    return { days: days, areas: areas, city: city, conflicts: conflicts, lines: lines, fulfils: fulfils };
+    return { days: days, areas: areas, city: city, conflicts: conflicts, lines: lines, fulfils: fulfils, periods: periods, nodes: nodes };
   }
 
   // ── 评估（与交接包 03 的 assess() 同一语义；缺件带责任岗位）───────────
@@ -129,6 +141,26 @@
     };
   }
 
+  // ── 系统建议对应的动作；决定草稿的一致性（主管另选须写本人理由）──────────
+  var ACTION_LABEL = { repeat: '同规模再试', adjust: '调整', stop: '停止', wait: '先补证' };
+  var ADOPT_PREFIX = '采纳系统建议：';
+  function suggestedAction(notice) {
+    if (!notice) return null;
+    if (notice.indexOf('同规模再试') === 0) return 'repeat';
+    if (notice.indexOf('停止') === 0) return 'stop';
+    if (notice.indexOf('暂缓追加') === 0) return 'wait';
+    return null;
+  }
+  function adoptionReason(notice) { return ADOPT_PREFIX + notice; }
+  function checkDecisionDraft(action, reason, notice) {
+    var sug = suggestedAction(notice), r = String(reason || '').trim();
+    if (!ACTION_LABEL[action]) return '动作无效';
+    if (action === sug) return r && r.indexOf(ADOPT_PREFIX) === 0 && r !== adoptionReason(notice) ? '采纳建议的理由与当前建议不一致，请重新带出' : null;
+    if (!r) return '另选「' + ACTION_LABEL[action] + '」须写本人理由';
+    if (r.indexOf(ADOPT_PREFIX) === 0) return '另选「' + ACTION_LABEL[action] + '」不能沿用系统建议的理由，请写本人理由';
+    return null;
+  }
+
   // ── 签认检查（与交接包 03 的 sign() 同一顺序与原因文本）───────────────
   function signCheck(e, identity, grant, at, verifiedEvidence, structOk) {
     if (!e.context.task || !e.context.target) return '缺原任务或目标';
@@ -152,6 +184,7 @@
     var clock = opts.clock || nowIso;
     var st = (storage && storage.load && storage.load()) || null;
     if (!st || !Array.isArray(st.events)) st = { events: [], conflicts: [], audit: [], activities: {}, seq: 0 };
+    if (!st.snapshots) st.snapshots = {};
     function persist() { if (storage && storage.save) storage.save(st); }
     function audit(entry) { entry.at = clock(); st.audit.unshift(entry); if (st.audit.length > 400) st.audit.length = 400; }
 
@@ -169,10 +202,13 @@
       return m;
     }
     function current(sourceSystem, sourceLine, eventType) { return latestByLine().get([sourceSystem, sourceLine, eventType].join('/')) || null; }
-    function taskOf(taskId) {
-      var t = null; st.events.forEach(function (e) { if (e.eventType === 'task' && e.context.task === taskId && (!t || e.version > t.version)) t = e; });
-      return t;
+    // 一条原任务可有多条派工行（多人交付）；taskOf 取主派工行（最早的那条），assigneesOf 列全部执行人
+    function tasksOf(taskId) {
+      var out = []; latestByLine().forEach(function (e) { if (e.eventType === 'task' && e.context.task === taskId) out.push(e); });
+      return out.sort(function (a, b) { return st.events.indexOf(a) - st.events.indexOf(b); });
     }
+    function taskOf(taskId) { return tasksOf(taskId)[0] || null; }
+    function assigneesOf(taskId) { return tasksOf(taskId).map(function (t) { return t.payload.assignee; }).filter(Boolean); }
 
     // 写入网关：岗位权限 → 责任范围 → 任务归属 → 版本条件 → 幂等
     function write(session, event, o) {
@@ -187,7 +223,7 @@
       if (s.role === '美顾') {
         var t = taskOf(event.context.task);
         if (!t) return reject('原任务不存在');
-        if (t.payload.assignee !== s.person) return reject('非本人任务');
+        if (assigneesOf(event.context.task).indexOf(s.person) < 0) return reject('非本人任务');
         if (event.eventType === 'delivery' && event.payload.verdict !== 'submitted') return reject('美顾只能提交交付，不能核验');
       }
       if (event.actorPerson !== s.person || event.actorRole !== s.role) return reject('事件署名与登录身份不一致');
@@ -218,9 +254,40 @@
     function latest(filterFn) {
       var out = []; latestByLine().forEach(function (e) { if (!filterFn || filterFn(e)) out.push(e); }); return out;
     }
+    // 订单核对只认区域销售运营的核对行（VER-<交易键>）
     function verifiedLines() {
-      var v = {}; latest(function (e) { return e.eventType === 'delivery' && e.payload.orderRef; }).forEach(function (e) { v[e.payload.orderRef] = e.payload.verdict; });
+      var v = {}; latest(function (e) { return e.eventType === 'delivery' && e.payload.orderRef && e.actorRole === '区域销售运营' && e.sourceLine.indexOf('VER-') === 0; }).forEach(function (e) { v[e.payload.orderRef] = e.payload.verdict; });
       return v;
+    }
+    // 多人交付：每人一条提交、一条核验，分别看；销售仍由 POS 投影只汇总一次
+    function deliveryView(taskId) {
+      var out = {};
+      assigneesOf(taskId).forEach(function (p) { out[p] = { person: p, submitted: null, verdict: '未提交' }; });
+      latest(function (e) { return e.eventType === 'delivery' && e.context.task === taskId; }).forEach(function (e) {
+        var p = e.payload.personRef; if (!out[p]) return;
+        if (e.actorPerson === p && e.payload.verdict === 'submitted') { out[p].submitted = e.receivedAt; if (out[p].verdict === '未提交') out[p].verdict = 'submitted'; }
+        if (e.actorRole === '区域销售运营' && e.sourceLine.indexOf('VERP-') === 0) out[p].verdict = e.payload.verdict;
+      });
+      return Object.keys(out).map(function (k) { return out[k]; });
+    }
+    // 目标按查看时点取有效版本：只认已批准、且 effectiveAt 不晚于查看时点的版本；可回放旧值
+    function targetAsOf(targetRef, at) {
+      var all = st.events.filter(function (e) { return e.eventType === 'target' && e.payload.targetRef === targetRef; });
+      var T = function (x) { return Date.parse(x); }, now = T(at);  // 按绝对时刻比较（各行时区偏移可能不同）
+      var eff = all.filter(function (e) { return e.payload.approvalRef && e.payload.effectiveAt && T(e.payload.effectiveAt) <= now; })
+        .sort(function (a, b) { return T(b.payload.effectiveAt) - T(a.payload.effectiveAt) || b.version - a.version; });
+      var pending = all.filter(function (e) { return e.payload.effectiveAt && T(e.payload.effectiveAt) > now; });
+      return { effective: eff[0] || null, pending: pending, versions: all };
+    }
+    // 共享费用分摊：分摊额合计＋待分摊余额＝原费用；超分摊转待核
+    function allocationView(costLine) {
+      var orig = latest(function (e) { return e.eventType === 'cost' && e.payload.costLine === costLine && !e.payload.allocationRef; })[0] || null;
+      var parts = latest(function (e) { return e.eventType === 'cost' && e.payload.allocationRef === costLine; });
+      var by = {}, sum = 0;
+      parts.forEach(function (e) { var k = e.context.community || '未指定'; by[k] = (by[k] || 0) + (e.payload.amount || 0); sum += e.payload.amount || 0; });
+      var total = orig ? orig.payload.amount : null;
+      var rest = total === null ? null : total - sum;
+      return { original: orig, total: total, allocated: by, allocatedSum: sum, unallocated: rest, balanced: total !== null && rest >= 0 && sum + rest === total, state: total === null ? '原费用缺失，待核' : rest < 0 ? '超分摊，待核' : '平衡' };
     }
 
     // 四账：目标账 / 事件任务账 / 证据验收账 / 价值预算激励账（按原任务与目标双键追溯）
@@ -237,8 +304,8 @@
 
     // 投入 / 漏损 / 可比基准，从财务与运营的最新版本取
     function financeInputs(ctx) {
-      var costs = latest(function (e) { return e.eventType === 'cost' && e.context.task === ctx.task; });
-      var base = latest(function (e) { return e.eventType === 'baseline' && e.context.task === ctx.task; }).sort(function (a, b) { return a.payload.windowRef < b.payload.windowRef ? -1 : 1; });
+      var costs = latest(function (e) { return e.eventType === 'cost' && e.context.task === ctx.task && e.context.period === ctx.period && e.context.community === ctx.community; });
+      var base = latest(function (e) { return e.eventType === 'baseline' && e.context.task === ctx.task && e.context.period === ctx.period; }).sort(function (a, b) { return a.payload.windowRef < b.payload.windowRef ? -1 : 1; });
       var cost = costs.length ? costs.reduce(function (a, e) { return a === null || e.payload.amount === null ? null : a + e.payload.amount; }, 0) : null;
       var losses = base.map(function (e) { return e.payload.leakage; });
       var loss = losses.length && losses.every(function (l) { return l !== null && l === losses[0]; }) ? losses[0] : null;
@@ -254,7 +321,8 @@
 
     // 城市经理第一屏：目标、已投、已核结果、建议及依据
     function cityView(ctx) {
-      var pos = projectPOS(st.events);
+      var all = projectPOS(st.events), per = all.periods[ctx.period] || { days: {}, areas: {}, city: 0 };
+      var pos = { days: per.days, areas: per.areas, city: per.city, lines: all.lines.filter(function (l) { return l.period === ctx.period; }), otherPeriods: all.lines.filter(function (l) { return l.period !== ctx.period; }), fulfils: all.fulfils, nodes: all.nodes, conflicts: all.conflicts };
       var verified = verifiedLines();
       var unverified = pos.lines.filter(function (l) { return l.kind === 'sale' && verified[l.key] !== 'verified'; });
       var fi = financeInputs(ctx);
@@ -264,8 +332,9 @@
         if (a.notice.indexOf('暂缓追加') !== 0) a.notice = '暂缓追加｜订单、履约与小区归属核对｜区域销售运营';
         else a.notice += '；订单、履约与小区归属核对｜区域销售运营';
       }
-      var t = latest(function (e) { return e.eventType === 'target' && e.payload.targetRef === ctx.target; })[0] || null;
-      return { pos: pos, finance: fi, assessment: a, target: t, unverified: unverified, conflicts: pos.conflicts.concat(st.conflicts) };
+      var tv = targetAsOf(ctx.target, ctx.at || clock());
+      a.suggestedAction = suggestedAction(a.notice);
+      return { pos: pos, finance: fi, assessment: a, target: tv.effective, targetPending: tv.pending, unverified: unverified, conflicts: pos.conflicts.concat(st.conflicts) };
     }
 
     // 已核证据：运营核过的订单 + 财务核过的投入与基准
@@ -296,6 +365,40 @@
       return { ok: true, reason: '模拟经营签认', approved: true, released: false, event: r.event };
     }
 
+    // 决定草稿：按保存当时的系统建议检查动作与理由，并留存建议快照（决定事件的 evidence 引用它）
+    function draftDecision(session, d) {
+      var s = sessionOf(session);
+      if (!s || s.role !== '城市经理') return { ok: false, reason: '登录岗位无此写权限' };
+      var cv = cityView(d.ctx), a = cv.assessment;
+      var reason = String(d.reason || '').trim();
+      if (d.action === a.suggestedAction && !reason) reason = adoptionReason(a.notice);
+      var why = checkDecisionDraft(d.action, reason, a.notice);
+      if (why) { audit({ kind: 'REJECTED', by: s.person, role: s.role, ref: d.line, type: 'decision', reason: why }); persist(); return { ok: false, reason: why }; }
+      var at = clock(), snapRef = 'SIM-SUGG-' + d.line;
+      var snap = { ref: snapRef, at: at, notice: a.notice, suggestedAction: a.suggestedAction, gain: a.gain, line: a.line, double: a.double,
+        missingItems: a.missingItems, matched: cv.pos.areas.matched || 0, cost: cv.finance.cost, verifiedEvidence: verifiedEvidence().filter(function (x, i, arr) { return arr.indexOf(x) === i; }),
+        target: cv.target ? cv.target.id : null };
+      var e = makeEvent({ id: 'SIM-' + d.line + '-v1', sourceSystem: 'SIM-ICA', sourceLine: d.line, eventType: 'decision', context: d.ctx, actorRole: '城市经理', actorPerson: s.person, observedAt: at,
+        evidence: [{ evidenceId: snapRef, sourceSystem: 'SIM-ICA-ASSESS', reference: '系统建议快照：' + a.notice, objectId: d.line, window: d.ctx.period, asOf: at, ownerRole: '系统建议', access: 'read', version: '1', verifier: null }],
+        payload: { action: d.action, basisRefs: d.basisRefs || [], reason: reason, nextReview: d.nextReview || null, authorityRef: d.authorityRef || null, state: 'submitted', requestedAmount: d.requestedAmount === undefined ? null : d.requestedAmount } });
+      var r = write(session, e);
+      if (r.ok) { st.snapshots[snapRef] = snap; persist(); }
+      return r.ok ? { ok: true, event: r.event, snapshot: snap, adopted: d.action === a.suggestedAction } : r;
+    }
+    // 决定历史：每条决定的当时系统建议、本人决定、理由、依据与各版本状态
+    function decisionHistory(ctx) {
+      var lines = {};
+      st.events.forEach(function (e) { if (e.eventType === 'decision' && e.context.task === ctx.task) (lines[e.sourceLine] = lines[e.sourceLine] || []).push(e); });
+      return Object.keys(lines).map(function (k) {
+        var vs = lines[k].sort(function (a, b) { return a.version - b.version; }), cur = vs[vs.length - 1];
+        var ref = (cur.evidence || []).map(function (x) { return x.evidenceId; }).find(function (x) { return x.indexOf('SIM-SUGG-') === 0; });
+        var snap = ref ? st.snapshots[ref] || null : null;
+        return { line: k, suggestion: snap, suggestedAction: snap ? snap.suggestedAction : null, action: cur.payload.action, adopted: snap ? snap.suggestedAction === cur.payload.action : null,
+          reason: cur.payload.reason, basisRefs: cur.payload.basisRefs, state: cur.payload.state, requestedAmount: cur.payload.requestedAmount,
+          versions: vs.map(function (v) { return { id: v.id, version: v.version, state: v.payload.state, at: v.receivedAt, by: v.actorPerson }; }) };
+      }).sort(function (a, b) { return (parseInt(b.line.replace(/\D/g, ''), 10) || 0) - (parseInt(a.line.replace(/\D/g, ''), 10) || 0); });
+    }
+
     // 三件分开：经营决定 / 预算授权 / 实际支付
     function moneyTrail(ctx) {
       var d = latest(function (e) { return e.eventType === 'decision' && e.context.task === ctx.task; });
@@ -324,8 +427,12 @@
       cityView: cityView, financeInputs: financeInputs, fourBooks: fourBooks, moneyTrail: moneyTrail,
       verifiedEvidence: verifiedEvidence, verifiedLines: verifiedLines, legacyView: legacyView, sessionOf: sessionOf,
       setActivity: function (ref, data) { st.activities[ref] = data; persist(); },
+      setSnapshot: function (ref, data) { st.snapshots[ref] = data; persist(); },
+      draftDecision: draftDecision, decisionHistory: decisionHistory,
+      snapshot: function (ref) { return st.snapshots[ref] || null; },
+      tasksOf: tasksOf, assigneesOf: assigneesOf, deliveryView: deliveryView, targetAsOf: targetAsOf, allocationView: allocationView,
       activity: function (ref) { return st.activities[ref] || null; },
-      reset: function () { st.events = []; st.conflicts = []; st.audit = []; st.activities = {}; st.seq = 0; persist(); },
+      reset: function () { st.events = []; st.conflicts = []; st.audit = []; st.activities = {}; st.snapshots = {}; st.seq = 0; persist(); },
       persist: persist
     };
   }
@@ -333,6 +440,7 @@
   return {
     CONFIG: CONFIG, ROLES: ROLES, WRITE_RIGHTS: WRITE_RIGHTS,
     makeEvent: makeEvent, projectPOS: projectPOS, assess: assess, signCheck: signCheck,
+    ACTION_LABEL: ACTION_LABEL, suggestedAction: suggestedAction, adoptionReason: adoptionReason, checkDecisionDraft: checkDecisionDraft,
     createLedger: createLedger, refOf: refOf, nowIso: nowIso, clone: clone
   };
 });

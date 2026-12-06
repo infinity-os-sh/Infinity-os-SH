@@ -31,6 +31,7 @@
   // 花名册：登录工号（CloudBase mock 的 login_id）→ 岗位、城市、责任范围
   var ROSTER = [
     { person: 'SIM-BA-01', name: '美顾·占位A', role: '美顾', city: 'SIM-NJ', scope: 'NJ-C01' },
+    { person: 'SIM-BA-02', name: '美顾·占位B', role: '美顾', city: 'SIM-NJ', scope: 'NJ-C01' },
     { person: 'SIM-CH-01', name: '渠道负责人·占位', role: '渠道负责人', city: 'SIM-NJ', scope: 'NJ-C01' },
     { person: 'SIM-OPS-01', name: '区域销售运营·占位', role: '区域销售运营', city: 'SIM-NJ', scope: '*' },
     { person: 'SIM-FIN-01', name: '财务核验·占位', role: '财务', city: 'SIM-NJ', scope: '*' },
@@ -68,10 +69,10 @@
     });
   }
 
-  // 首次打开时由目标维护岗写入原目标与原 L6 任务（沙箱种子）
+  // 首次打开时由目标维护岗写入原目标与原 L6 任务（沙箱种子）；已有底账时只补缺的种子行
   function seed(Core, ledger) {
-    if (ledger.taskOf(CTX.task)) return false;
     var s = { person: 'SIM-TGT-01' };
+    if (ledger.taskOf(CTX.task)) { seedExtras(Core, ledger, s); return false; }
     ledger.write(s, Core.makeEvent({
       id: 'SIM-TGT-WSC-v1', sourceSystem: 'SIM-TARGET', sourceLine: 'TGT-WSC', eventType: 'target',
       context: { city: 'SIM-NJ', community: 'NJ-C01', sku: 'NJ-01', period: 'SIM-D1-D2', task: CTX.task, target: CTX.target },
@@ -84,7 +85,24 @@
       actorRole: '目标维护岗', actorPerson: 'SIM-TGT-01', observedAt: '2026-11-30T09:00:00+08:00',
       payload: { action: '吴所村社区体验：试吃、介绍购买触点、登记自愿跟进', assignee: 'SIM-BA-01', resultDue: '2026-12-02T20:00:00+08:00', goalRef: 'SIM-TGT-WSC' }
     }));
+    seedExtras(Core, ledger, s);
     return true;
+  }
+  // v1.1 补验种子：同一原任务的第二位执行人（多人交付）；目标第二版已批、12-10 生效（查看时点取有效版本）
+  function seedExtras(Core, ledger, s) {
+    if (!ledger.current('SIM-ICA', 'L6-WSC-BA02', 'task')) ledger.write(s, Core.makeEvent({
+      id: 'SIM-L6-WSC-BA02-v1', sourceSystem: 'SIM-ICA', sourceLine: 'L6-WSC-BA02', eventType: 'task',
+      context: { city: 'SIM-NJ', community: 'NJ-C01', sku: 'NJ-01', node: 'SIM-WSC', period: 'SIM-D1-D2', task: CTX.task, target: CTX.target },
+      actorRole: '目标维护岗', actorPerson: 'SIM-TGT-01', observedAt: '2026-11-30T09:05:00+08:00',
+      payload: { action: '吴所村社区体验（第二位执行人）：O2O 下单引导', assignee: 'SIM-BA-02', resultDue: '2026-12-02T20:00:00+08:00', goalRef: 'SIM-TGT-WSC' }
+    }));
+    var t = ledger.current('SIM-TARGET', 'TGT-WSC', 'target');
+    if (t && t.version === 1) ledger.write(s, Core.makeEvent({
+      id: 'SIM-TGT-WSC-v2', version: 2, previousRef: t.id, sourceSystem: 'SIM-TARGET', sourceLine: 'TGT-WSC', eventType: 'target',
+      context: { city: 'SIM-NJ', community: 'NJ-C01', sku: 'NJ-01', period: 'SIM-D1-D2', task: CTX.task, target: CTX.target },
+      actorRole: '目标维护岗', actorPerson: 'SIM-TGT-01', observedAt: '2026-12-05T09:00:00+08:00',
+      payload: { targetRef: 'SIM-TGT-WSC', oldVersion: 'SIM-TGT-WSC-v1', effectiveAt: '2026-12-10T00:00:00+08:00', approvalRef: 'SIM-TGT-APPROVAL-2' }
+    }));
   }
 
   // 旧记录：上线前的经营建议，缺原任务与目标（只读，显示待补）

@@ -92,6 +92,12 @@ with sync_playwright() as p:
     page.locator('#ou-exp-deliver').click()
     rec('BA 交付上报主管', True, '交付已上报主管' in msg(page))
     shot(page, 'iphone_ICA_meigu_reopened_delivered')
+    # 第二位执行人（多人交付）：同一原任务
+    ica_login(page, 'SIM-BA-02')
+    rec('BA-02 原任务卡列出两位执行人', True, 'SIM-BA-01、SIM-BA-02' in text(page, '#ou-task-card'))
+    page.locator('#ou-exp-taste').fill('15'); page.locator('#ou-exp-consent').fill('2'); page.locator('#ou-exp-save').click()
+    page.locator('#ou-exp-deliver').click()
+    rec('BA-02 分别提交交付', True, '交付已上报主管' in msg(page))
     # 非美顾工号登录原 ICA：不能登记
     ica_login(page, 'SIM-M')
     rec('原 ICA 非美顾工号看不到体验表单', 0, page.locator('#ou-exp-save').count())
@@ -125,6 +131,19 @@ with sync_playwright() as p:
     while page.locator('[data-act="ops-verify"]').count():
         page.locator('[data-act="ops-verify"]').first.click()
     rec('OPS 五笔成交全部核对', 5, page.locator('#ou-pos-table >> text=已核').count())
+    # 多人交付：分别核验，一人通过一人退回；销售不变
+    page.locator('#ou-deliveries [data-person="SIM-BA-01"] [data-v="verified"]').click()
+    page.locator('#ou-deliveries [data-person="SIM-BA-02"] [data-v="returned"]').click()
+    dl = text(page, '#ou-deliveries')
+    rec('OPS 多人交付分别核验（BA-01 已核、BA-02 退回），城市仍1800', (True, True, '¥1,800'), ('SIM-BA-01 交付已核' in dl, 'SIM-BA-02 交付退回' in dl, text(page, '#ou-city')))
+    # 同店两小区：同一成交被另一小区再报，城市只计一次
+    page.locator('#ou-ops-c02').click()
+    rec('OPS 同一成交被另一小区报送：城市仍1800，归属冲突待核', (True, '¥1,800'), ('已接收 NJ-C01，新报 NJ-C02' in text(page, '#ou-conflicts'), text(page, '#ou-city')))
+    rec('OPS 门店服务多个归属，门店合计＝城市合计', True, '门店合计 ¥1,800' in text(page, '#ou-node-SIM-WSC'))
+    # 跨档退款：记在 12-03 下一档，指回原成交；本档不变
+    page.locator('#ou-ops-xrefund').click()
+    rec('OPS 跨档退款：本档仍1800，下一档记 −50 并指回 S4', (True, '¥1,800'), ('SIM-D3-D4 · 2026-12-03 · NJ-R2 −¥50 → 指回原成交 SIM-TX-NJ-S4（SIM-D1-D2 2026-12-02，归属 目标小区）' in text(page, '#ou-other-periods'), text(page, '#ou-city')))
+    shot(page, 'iphone_ops_multi_delivery_xperiod_refund')
 
     # ── ④ 财务：投入、漏损、基准；逐项撤证 ──
     relogin(page, 'SIM-FIN-01')
@@ -139,6 +158,10 @@ with sync_playwright() as p:
         shot(page, 'iphone_finance_' + btn[8:])
         page.locator('#ou-fin-restore').click()
         rec(f'FIN 补回后恢复 {btn}', ('+20', '−20', '¥650', '暂缓追加｜跨线或保本'), fin())
+    page.locator('#ou-fin-alloc').click()
+    rec('FIN 共享陈列费：分摊 120＋90，余额 90，合计＝原费用 300', ('¥300', '¥90', '¥300', '平衡'), tuple(text(page, '#ou-alloc-' + k) for k in ['total', 'rest', 'sum', 'state']))
+    rec('FIN 下一档分摊不影响本档净贡献', ('+20', '−20', '¥650', '暂缓追加｜跨线或保本'), fin())
+    shot(page, 'iphone_finance_shared_allocation')
     page.locator('#ou-fake-receipt').click()
     rec('FIN 业务端冒写预算回执被拒', '拒绝：非预算来源', msg(page))
 
@@ -149,38 +172,58 @@ with sync_playwright() as p:
     rec('CM 建议为暂缓追加', '建议：暂缓追加｜跨线或保本', text(page, '#ou-cm-notice'))
     shot(page, 'iphone_city_manager_first_screen')
 
-    def draft(action, amount='180', basis=None, auth='SIM-AUTH'):
-        page.locator(f'input[name="ou-act"][value="{action}"]').check()
-        page.locator('#ou-cm-amount').fill(amount); page.locator('#ou-cm-auth').fill(auth)
-        if basis is not None: page.locator('#ou-cm-basis').fill(basis)
-        page.locator('#ou-cm-draft').click()
-        return page.locator('[data-act="cm-sign"]').first
+    rec('CM 目标按查看时点：v1 生效，v2 已批待生效', True, 'SIM-TGT-WSC v1（2026-12-01 生效）' in text(page, '#ou-cm-target') and 'v2 已批，2026-12-10 生效（待生效）' in text(page, '#ou-cm-target'))
+    adopt = '采纳系统建议：暂缓追加｜跨线或保本'
+    rec('CM 默认选中系统建议的动作，理由带出建议原文', ('wait', adopt), (page.locator('input[name="ou-act"]:checked').get_attribute('value'), page.locator('#ou-cm-reason').input_value()))
+
+    def lines():
+        return page.evaluate("() => OUApp.ledger.decisionHistory(OUSandbox.CTX).map(h => h.line)")
 
     def fix(name):
         page.locator('#tab-xp').click(); page.locator('#ou-fix-' + name).click(); page.locator('#tab-xm').click()
 
-    fix('expired'); draft('repeat').click()
-    rec('CM 授权过期不能形成有效批准', '不能形成有效批准：授权无效或过期', msg(page))
-    fix('cap100'); page.locator('[data-act="cm-sign"]').first.click()
-    rec('CM 超限不能形成有效批准', '不能形成有效批准：超过授权限额', msg(page))
-    fix('normal'); page.locator('#tab-xm').click()
-    # 缺签认依据：另存一条依据为空的决定
+    def sign(line):
+        page.locator(f'#ou-cm-decisions [data-act="cm-sign"][data-line="{line}"]').click()
+        return msg(page)
+
+    # 例一：采纳建议
+    page.locator('#ou-cm-draft').click()
+    rec('CM 例一 采纳建议：保存', '决定已保存，待签认：先补证（采纳系统建议）', msg(page))
+    line_a = lines()[0]
+    # 例二：另选「同规模再试」——先复现 DEC-60 的情形，再写本人理由
+    page.locator('input[name="ou-act"][value="repeat"]').check()
+    rec('CM 另选动作后理由清空待写', '', page.locator('#ou-cm-reason').input_value())
+    page.locator('#ou-cm-draft').click()
+    rec('CM 另选动作不写理由：拦下', '未保存：另选「同规模再试」须写本人理由', msg(page))
+    page.locator('input[name="ou-act"][value="repeat"]').check(); page.locator('#ou-cm-reason').fill(adopt); page.locator('#ou-cm-draft').click()
+    rec('CM 另选动作沿用建议理由（DEC-60 情形）：拦下', '未保存：另选「同规模再试」不能沿用系统建议的理由，请写本人理由', msg(page))
+    own = '吴所村 O2O 复购已起，同规模再试一档，同时补可比基准原件'
+    page.locator('input[name="ou-act"][value="repeat"]').check(); page.locator('#ou-cm-reason').fill(own); page.locator('#ou-cm-amount').fill('180'); page.locator('#ou-cm-draft').click()
+    rec('CM 例二 另选动作写本人理由：保存', '决定已保存，待签认：同规模再试（另选，已记录本人理由与当时建议）', msg(page))
+    line_b = lines()[0]
+    # 拒绝：过期、超限（对例二 180）、缺依据
+    fix('expired'); rec('CM 授权过期不能形成有效批准', '不能形成有效批准：授权无效或过期', sign(line_b))
+    fix('cap100'); rec('CM 超限不能形成有效批准', '不能形成有效批准：超过授权限额', sign(line_b))
+    fix('normal')
     page.locator('#ou-cm-basis').fill(''); page.locator('#ou-cm-draft').click()
-    page.locator('#ou-cm-decisions [data-act="cm-sign"]').first.click()
-    rec('CM 缺签认依据不能形成有效批准', '不能形成有效批准：缺签认依据', msg(page))
+    line_c = lines()[0]
+    rec('CM 缺签认依据不能形成有效批准', '不能形成有效批准：缺签认依据', sign(line_c))
     shot(page, 'iphone_city_manager_rejections')
-    # 正向：最早那条（依据齐全）在当前授权下签认
-    page.locator('#ou-cm-decisions [data-act="cm-sign"]').last.click()
-    rec('CM 正向模拟经营签认', '模拟经营签认已记录；未触发预算授权与支付', msg(page))
+    # 两例签认，均不放款
+    rec('CM 例一签认', '模拟经营签认已记录；未触发预算授权与支付', sign(line_a))
+    rec('CM 例二签认', '模拟经营签认已记录；未触发预算授权与支付', sign(line_b))
+    hb = text(page, f'#ou-cm-decisions [data-line="{line_b}"]'); ha = text(page, f'#ou-cm-decisions [data-line="{line_a}"]')
+    rec('CM 例一历史：采纳建议，动作与理由一致', True, '本人决定：先补证 采纳建议' in ha and '当时系统建议：暂缓追加｜跨线或保本' in ha and '理由：' + adopt in ha)
+    rec('CM 例二历史：当时建议、本人决定、本人理由、依据、版本', True, all(x in hb for x in ['本人决定：同规模再试 另选', '当时系统建议：暂缓追加｜跨线或保本（净贡献 +20／−20', '理由：' + own, '依据：SIM-EVID-POS、SIM-EVID-COST、SIM-EVID-BASE', 'v1 submitted → v2 approved']))
     rec('CM 决定／授权／支付分别记录且未放款', (True, True, '无：未发生实际支付', '¥0'),
-        ('同规模再试（模拟签认）' in text(page, '#ou-trail-decision'), text(page, '#ou-trail-auth').startswith('待回执'), text(page, '#ou-trail-pay'), text(page, '#ou-trail-released')))
+        ('同规模再试（模拟签认）' in text(page, '#ou-trail-decision') and '先补证（模拟签认）' in text(page, '#ou-trail-decision'), text(page, '#ou-trail-auth').startswith('待回执'), text(page, '#ou-trail-pay'), text(page, '#ou-trail-released')))
     shot(page, 'iphone_city_manager_signed_trail')
 
     # ── 美顾越权：绕过页面，直接调写入网关 ──
     relogin(page, 'SIM-BA-01')
     rec('美顾的小区投资页没有签认控件', 0, page.locator('[data-act="cm-sign"]').count())
     forged = page.evaluate("""() => { const L=OUApp.ledger, d=L.latest(e=>e.eventType==='decision'&&e.payload.state!=='approved')[0];
-      const s=L.sign({person:'SIM-BA-01'}, d.sourceLine, '2026-12-06');
+      const s=L.sign({person:'SIM-BA-01'}, d.sourceLine, '2026-12-06');  // 尚未签认的那条（缺依据）
       const e=OUCore.clone(d); e.sourceLine='FORGED'; e.actorRole='美顾'; e.actorPerson='SIM-BA-01'; e.version=1; e.previousRef=null;
       const w=L.write({person:'SIM-BA-01'}, e);
       const fake=OUCore.clone(d); fake.sourceLine='FORGED2'; fake.version=1; fake.previousRef=null;  // 冒用城市经理署名

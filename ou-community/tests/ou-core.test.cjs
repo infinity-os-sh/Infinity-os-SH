@@ -28,7 +28,7 @@ check('E1 美顾保存体验', 'STORED', L.write(BA, exp).result);
 check('E2 体验可追到原任务', { task: C.task, target: C.target, assignee: 'SIM-BA-01' }, (() => { const e = L.latest(x => x.eventType === 'experience')[0]; const t = L.taskOf(e.payload.taskRef); return { task: e.context.task, target: e.context.target, assignee: t.payload.assignee }; })());
 check('E3 只有体验时销售行数为零', { lines: 0, city: 0 }, (() => { const p = L.projectPOS(); return { lines: p.lines.length, city: p.city }; })());
 check('E4 体验在事件任务账', 1, L.fourBooks(C.task, C.target)['事件任务账'].filter(e => e.eventType === 'experience').length);
-check('E5 别人的任务不能由他人登记', '非本人任务', (() => { const r = Core.createLedger(null, { roster: SB.ROSTER.concat([{ person: 'SIM-BA-02', role: '美顾', city: 'SIM-NJ', scope: 'NJ-C01' }]), grants, clock }); SB.seed(Core, r); const e2 = Core.clone(exp); e2.actorPerson = 'SIM-BA-02'; return r.write({ person: 'SIM-BA-02' }, e2).reason; })());
+check('E5 别人的任务不能由他人登记', '非本人任务', (() => { const r = Core.createLedger(null, { roster: SB.ROSTER.concat([{ person: 'SIM-BA-09', role: '美顾', city: 'SIM-NJ', scope: 'NJ-C01' }]), grants, clock }); SB.seed(Core, r); const e2 = Core.clone(exp); e2.actorPerson = 'SIM-BA-09'; return r.write({ person: 'SIM-BA-09' }, e2).reason; })());
 
 // ── 渠道负责人落实购买触点（线上、线下分开） ──
 for (const [line, ch, node] of [['CH-OFF', '线下', 'SIM-WSC'], ['CH-O2O', 'O2O', 'SIM-WSC']]) {

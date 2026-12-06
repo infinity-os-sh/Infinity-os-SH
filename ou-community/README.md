@@ -30,7 +30,7 @@
 | `ou-ui.js` / `ou-ui.css` | 五岗页面渲染（原 ICA 与小区投资入口共用） |
 | `../ou-community-invest.html` | 四岗入口页（沿用 ICA「路上／店内／一本账／我的」） |
 | `contract/v1.1/` | 交接包 02、03、04、05 原文件 |
-| `tests/` | `run_all.sh`、核心验收、05 回归、五岗端到端（Playwright） |
+| `tests/` | `run_all.sh`、核心验收、05 回归、同分支补验（决定一致性＋原任务书五项）、五岗端到端（Playwright）；`tests/evidence/` 为最近一次运行结果 |
 
 ## 打开页面
 
@@ -45,9 +45,14 @@ GitHub Pages 发布同一路径需另行授权。
 ## 测试
 
 ```bash
-bash ou-community/tests/run_all.sh            # 03 原样回放 + 05 回归 + 核心验收与 Schema 校验
+bash ou-community/tests/run_all.sh            # 03 原样回放 + 05 回归 + 核心验收与 Schema 校验 + 同分支补验
 bash ou-community/tests/run_all.sh --e2e /tmp/ou_e2e   # 再加五岗端到端与截图
 ```
+
+## 决定与建议（同分支补验）
+
+城市经理保存决定时，系统按当时的建议检查：采纳建议则理由自动带出建议原文；另选动作须写本人理由，不能沿用建议理由。
+每条决定留存当时的系统建议快照（决定事件 evidence 引用 `SIM-SUGG-<决定号>`），「决定历史」可查回当时建议、本人决定、理由、依据与版本。签认只形成模拟经营决定，不触发预算释放。
 
 ## 已知边界
 
