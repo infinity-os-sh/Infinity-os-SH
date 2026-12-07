@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ICA 消体负责人｜现场售卖事前授权｜定点修订回传 · 2026-12-07 10:05 KST</title>
+<style>
+:root{--ink:#1f2328;--mute:#5b636e;--line:#d9dee4;--head:#f3f5f8;--acc:#1d4ed8;--ok:#15803d;--part:#b45309;--no:#b91c1c}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.7 -apple-system,"PingFang SC","Hiragino Sans","Microsoft YaHei","Noto Sans CJK SC",sans-serif;color:var(--ink);background:#fff}
+main{max-width:1180px;margin:0 auto;padding:28px 24px 60px}
+h1{font-size:22px;line-height:1.4;margin:0 0 6px}
+.meta{color:var(--mute);font-size:12px;margin-bottom:18px}
+.badge{display:inline-block;border:1px solid var(--part);color:var(--part);border-radius:4px;padding:0 6px;font-size:12px;margin-right:6px}
+h2{font-size:17px;margin:30px 0 10px;padding-bottom:6px;border-bottom:2px solid var(--line)}
+p,li{margin:6px 0}
+ol,ul{padding-left:22px}
+code{font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;background:#f1f3f5;padding:1px 4px;border-radius:3px;word-break:break-all}
+.tw{overflow-x:auto;margin:10px 0 16px;border:1px solid var(--line);border-radius:6px}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{border-bottom:1px solid var(--line);border-right:1px solid var(--line);padding:7px 9px;vertical-align:top;text-align:left}
+th:last-child,td:last-child{border-right:none}
+tr:last-child td{border-bottom:none}
+th{background:var(--head);font-weight:600;white-space:nowrap}
+td:first-child{font-weight:600;white-space:nowrap}
+tbody tr:nth-child(even) td{background:#fafbfc}
+.ok{color:var(--ok);font-weight:700} .part{color:var(--part);font-weight:700} .no{color:var(--no);font-weight:700}
+strong{color:#0f172a}
+footer{margin-top:36px;color:var(--mute);font-size:12px;border-top:1px solid var(--line);padding-top:10px}
+@media print{main{max-width:none;padding:0} .tw{overflow:visible} h2{break-after:avoid} tr{break-inside:avoid}}
+</style></head><body><main>
+<h1>ICA 消体负责人｜现场售卖事前授权｜定点修订回传 · 2026-12-07 10:05 KST</h1>
+<div class="meta"><span class="badge">CANDIDATE</span><span class="badge">TEST／ASSUMPTION</span>时间：KST（UTC+09:00）｜本页由同名 .md 原样转出，内容未改</div>
+<h2>一、本次变化</h2>
+<p><strong>新提交</strong>：<code>38fa7dfed330c89fbd37266867a343cf178db6ef</code>（2026-12-07 10:02:45 +09:00），接续 <code>f04656f4841cdd6284f0e2a5c3f7ab1af05d389c</code>，已推送。main 仍为 <code>bd613cc9</code>。</p>
+<p><strong>断点</strong>：已在 f04656f4 上复现。签发时间和交易时间都是 2026-12-01 11:30:00 +08:00、其余授权条件都有效时，系统返回 <strong>STORED</strong>，写入了 1 行交易。原因是 <code>saleCheck</code> 只拦了「签发晚于交易」，没拦「同时签发」。</p>
+<p><strong>修改</strong>：只改了 <code>ou-community/ou-core.js</code> 中写入网关的 <code>saleCheck</code>。
+- 改为严格事前：签发时刻必须<strong>早于</strong>交易时刻，同时签发或晚于交易都拒绝，提示「授权须早于交易（签发 …，交易 …）」。
+- 按绝对时刻比较，所以不同时区写法表示的同一时刻也会被判为同时。
+- 签发或交易时间无法解析时，同样拒绝。
+- 被拒绝时不写入 <code>onsiteSale</code>。</p>
+<p><strong>同步改动</strong>：
+- 新增三点对照测试 <code>tests/ou-core-v15-sale-prior.test.cjs</code>。
+- 原「事后签发」用例只更新了提示文字，判定结果不变。
+- 更新了 v1.3 差量说明，并重新生成可上传测试页。
+- 改动 14 个文件，全部在 <code>ou-community/</code> 下。</p>
+<h2>二、证据与版本</h2>
+<p><strong>三项对照的实际输出</strong>（交易时间固定为 2026-12-01 11:30:00 +08:00；授权的场次、地点、SKU、岗位、有效时段 09:00–17:00 都有效，也都未撤销）：</p>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>#</th>
+<th>签发时间</th>
+<th>结果</th>
+<th>提示</th>
+<th>新增交易行</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>P1</td>
+<td>11:29:59</td>
+<td><strong>STORED</strong></td>
+<td>—</td>
+<td>1</td>
+</tr>
+<tr>
+<td>P2</td>
+<td>11:30:00</td>
+<td><strong>REJECTED</strong></td>
+<td>授权须早于交易（签发 2026-12-01T11:30:00+08:00，交易 2026-12-01T11:30:00+08:00）</td>
+<td>0</td>
+</tr>
+<tr>
+<td>P3</td>
+<td>11:30:01</td>
+<td><strong>REJECTED</strong></td>
+<td>授权须早于交易（签发 2026-12-01T11:30:01+08:00，交易 2026-12-01T11:30:00+08:00）</td>
+<td>0</td>
+</tr>
+</tbody>
+</table></div>
+<p>另加一项（P6）：签发写成 12:30:00+09:00，与交易 11:30:00+08:00 是同一时刻，结果 <strong>REJECTED</strong>。</p>
+<p><strong>交易行数</strong>：三项做完，<code>onsiteSale</code> 共 <strong>1 行</strong>（<code>SIM-TX-ONSITE-PRIOR-1</code>），而且按记录版本数也只有 1 条事件。</p>
+<p><strong>拒绝后其他数据有没有变</strong>：</p>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>项目</th>
+<th>拒绝前</th>
+<th>拒绝后</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>城市 POS 净销</td>
+<td>¥1,800</td>
+<td>¥1,800</td>
+</tr>
+<tr>
+<td>同一笔 S4（线上成交 700 + 门店履约 700）</td>
+<td>¥700</td>
+<td>¥700</td>
+</tr>
+<tr>
+<td>决定历史</td>
+<td>—</td>
+<td>与拒绝前逐字节一致</td>
+</tr>
+<tr>
+<td>已释放金额</td>
+<td>¥0</td>
+<td>¥0</td>
+</tr>
+</tbody>
+</table></div>
+<p>允许登记的那一笔模拟交易标为「待 POS 原行」，不计入净销。</p>
+<p><strong>原有回归</strong>（<code>bash ou-community/tests/run_all.sh --e2e</code>，退出码 0）：</p>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>测试</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>交接包 03 原样回放</td>
+<td>25 项，与 05 一致</td>
+</tr>
+<tr>
+<td>05 回归</td>
+<td>25 项</td>
+</tr>
+<tr>
+<td>核心验收</td>
+<td>41 项</td>
+</tr>
+<tr>
+<td>同分支补验</td>
+<td>33 项</td>
+</tr>
+<tr>
+<td>门店与人员</td>
+<td>24 项</td>
+</tr>
+<tr>
+<td>建议一致性</td>
+<td>15 项</td>
+</tr>
+<tr>
+<td>消体负责人一场</td>
+<td>37 项</td>
+</tr>
+<tr>
+<td><strong>严格事前授权（新增）</strong></td>
+<td><strong>6 项</strong></td>
+</tr>
+<tr>
+<td>五岗端到端</td>
+<td>116 步</td>
+</tr>
+<tr>
+<td>可上传页在 main@bd613cc9 覆盖模拟</td>
+<td>116 步，无 404</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>证据位置</strong>（<code>ou-community/tests/evidence/</code>）：
+- <code>sale_prior_input_output.json</code>：三项输入、输出，以及拒绝前后对比
+- <code>core_v15_sale_prior_result.json</code>
+- <code>e2e_result.json</code>
+- <code>e2e_result_standalone_on_main.json</code></p>
+<h2>三、未完成项</h2>
+<ol>
+<li>真实售卖授权的来源和权限确认岗位：UNKNOWN。现场售卖仍只用沙箱模拟授权。</li>
+<li>页面上交易时间只精确到分钟（浏览器默认的日期时间控件），秒级对照目前在写入网关这一层测试。网关本身按秒比较，不受页面精度影响。</li>
+<li>写入网关仍在浏览器里运行，生产环境落在哪里：UNKNOWN。</li>
+</ol>
+<h2>四、责任岗位</h2>
+<ul>
+<li>原 ICA Claude Code：修订与回放（已完成）</li>
+<li>业务授权管理岗：确认真实例外权限及授权来源</li>
+<li>总架构师：复审</li>
+<li>合并、部署和真实售卖授权：另行批准</li>
+</ul>
+<h2>五、下一验收</h2>
+<p>总架构师复审三项对照，以及「授权须早于交易」这句提示的文字。iPad 真机按新提交 38fa7dfe 另记结果（目前：等待＋ICA 维护岗）。</p>
+<p><strong>回退</strong>：<code>git revert 38fa7dfed330c89fbd37266867a343cf178db6ef</code>，回到 f04656f4。</p>
+<footer>来源：OU_ICA_Sale_Prior_Fix_Receipt_20261207_1005_KST.md｜HTML 生成于 2026-12-07 KST</footer>
+</main></body></html>
