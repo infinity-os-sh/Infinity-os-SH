@@ -419,7 +419,7 @@ with sync_playwright() as p:
     relogin_mod('SIM-EL-01')
     page.locator('#ou-el-appr').fill('SIM-SALE-AUTH-OK'); page.locator('#ou-el-open').click()
     rec('③-3 负责人引用有效授权开启本场', ('本场已引用模拟授权开启现场售卖：SIM-SALE-AUTH-OK', '已开启（模拟授权 SIM-SALE-AUTH-OK）'), (msg(page), A('sale')))
-    rec('③-4 事后签发 → 拒绝', '拒绝：事后签发：授权签发晚于交易', sale('SIM-SALE-AUTH-LATE', PL, '2026-12-01T11:30'))
+    rec('③-4 事后签发 → 拒绝', '拒绝：授权须早于交易（签发 2026-12-01T12:00:00+08:00，交易 2026-12-01T11:30:00+08:00）', sale('SIM-SALE-AUTH-LATE', PL, '2026-12-01T11:30'))
     rec('③-5 错场 → 拒绝', '拒绝：错场：授权不属于本场', sale('SIM-SALE-AUTH-OTHER', PL, '2026-12-01T11:30'))
     rec('③-5b 错地点 → 拒绝', '拒绝：错地点：授权地点为 SIM-PLACE-WSC-SQ', sale('SIM-SALE-AUTH-OK', 'SIM-PLACE-ELSEWHERE', '2026-12-01T11:30'))
     rec('③-6 过期 → 拒绝', '拒绝：不在授权有效时段（已过期或未生效）', sale('SIM-SALE-AUTH-OK', PL, '2026-12-01T17:30'))

@@ -95,11 +95,11 @@ L.write(AZ, approval('SIM-SALE-AUTH-OK'));
 check('③-2 负责人在本场开启前：凭证有效但本场未开启 → 拒绝', '本场未开启现场售卖（默认关闭）', sale(EL, '消体负责人', { approvalRef: 'SIM-SALE-AUTH-OK' }).reason);
 const a1 = L.activityOf(A.ref);
 check('③-3 负责人引用有效授权开启本场', 'STORED', L.write(EL, activity({ sandboxSaleApprovalRef: 'SIM-SALE-AUTH-OK' }, a1.version + 1, a1.id)).result);
-check('③-4 事后签发 → 拒绝', '事后签发：授权签发晚于交易', sale(EL, '消体负责人', { approvalRef: 'SIM-SALE-AUTH-LATE' }).reason);
+check('③-4 事后签发 → 拒绝', '授权须早于交易（签发 2026-12-01T12:00:00+08:00，交易 2026-12-01T11:30:00+08:00）', sale(EL, '消体负责人', { approvalRef: 'SIM-SALE-AUTH-LATE' }).reason);
 // 事后签发的单独判定：把本场开关指向晚签授权（模拟误开），网关仍按签发时间拒绝
 const fake = (() => { const s = Core.createLedger(null, { roster: SB.ROSTER, grants: () => [SB.GRANT_BASE], clock, brandNames: SB.BRANDS }); SB.seed(Core, s); s.write(EL, activity()); s.write(AZ, approval('SIM-SALE-AUTH-LATE', { issuedAt: '2026-12-01T12:00:00+08:00' })); const c = s.activityOf(A.ref); s.write(EL, activity({ sandboxSaleApprovalRef: 'SIM-SALE-AUTH-LATE' }, 2, c.id));
   return s.write(EL, ev({ id: 'SIM-SALE-L', sourceSystem: 'SIM-ICA', sourceLine: 'SALE-L', eventType: 'onsiteSale', actorRole: '消体负责人', actorPerson: 'SIM-EL-01', observedAt: '2026-12-01T11:30:00+08:00', payload: { activityRef: A.ref, approvalRef: 'SIM-SALE-AUTH-LATE', tradeLineKey: 'SIM-TX-ONSITE-L', amount: 25, placeRef: A.placeRef, soldAt: '2026-12-01T11:30:00+08:00' } })).reason; })();
-check('③-4b 事后签发（签发 12:00，交易 11:30）→ 拒绝', '事后签发：授权签发晚于交易', fake);
+check('③-4b 事后签发（签发 12:00，交易 11:30）→ 拒绝', '授权须早于交易（签发 2026-12-01T12:00:00+08:00，交易 2026-12-01T11:30:00+08:00）', fake);
 check('③-5 错场 → 拒绝', '错场：授权不属于本场', sale(EL, '消体负责人', { approvalRef: 'SIM-SALE-AUTH-OTHER' }).reason);
 check('③-5b 错地点 → 拒绝', '错地点：授权地点为 SIM-PLACE-WSC-SQ', sale(EL, '消体负责人', { approvalRef: 'SIM-SALE-AUTH-OK', placeRef: 'SIM-PLACE-ELSEWHERE' }).reason);
 check('③-6 过期（17:30 超出 09:00–17:00）→ 拒绝', '不在授权有效时段（已过期或未生效）', sale(EL, '消体负责人', { approvalRef: 'SIM-SALE-AUTH-OK', soldAt: '2026-12-01T17:30:00+08:00' }).reason);

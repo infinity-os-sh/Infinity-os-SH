@@ -561,7 +561,10 @@
       if (a.placeRef !== p.placeRef) return '错地点：授权地点为 ' + a.placeRef;
       if (a.sku !== e.context.sku) return '错 SKU：授权 SKU 为 ' + a.sku;
       if (a.grantedRoles.indexOf(s.role) < 0) return '岗位不在授权范围';
-      if (Date.parse(a.issuedAt) > sold) return '事后签发：授权签发晚于交易';
+      // 严格事前：签发时刻必须早于交易时刻（同时或晚于均拒绝）；时间无法解析也拒绝
+      var issued = Date.parse(a.issuedAt);
+      if (isNaN(issued) || isNaN(sold)) return '授权或交易时间无效';
+      if (!(issued < sold)) return '授权须早于交易（签发 ' + a.issuedAt + '，交易 ' + p.soldAt + '）';
       if (sold < Date.parse(a.validFrom) || sold > Date.parse(a.validTo)) return '不在授权有效时段（已过期或未生效）';
       if (act.payload.sandboxSaleApprovalRef !== p.approvalRef) return '本场未开启现场售卖（默认关闭）';
       return null;
