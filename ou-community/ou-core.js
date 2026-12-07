@@ -22,15 +22,19 @@
   };
 
   var ROLES = {
-    BA: '美顾', CH: '渠道负责人', OPS: '区域销售运营', FIN: '财务', CM: '城市经理', BUDGET: '预算端', TGT: '目标维护岗'
+    BA: '美顾', CH: '渠道负责人', OPS: '区域销售运营', FIN: '财务', CM: '城市经理', BUDGET: '预算端', TGT: '目标维护岗',
+    EL: '消体负责人', AUTHZ: '业务授权管理岗'
   };
 
   // 岗位可写的事件类型（写入网关按登录岗位校验）
   // storeStep / staffing 及 cost 的人工字段为 v1.2 候选差量（见 contract/v1.2-candidate/）
   var WRITE_RIGHTS = {
-    '美顾': ['experience', 'delivery', 'storeStep'],
-    '渠道负责人': ['channel', 'storeStep'],
-    '区域销售运营': ['pos', 'delivery', 'baseline', 'storeStep', 'staffing'],
+    '美顾': ['experience', 'delivery', 'storeStep', 'recall', 'onsiteSale'],
+    '渠道负责人': ['channel', 'storeStep', 'attribution'],
+    '区域销售运营': ['pos', 'delivery', 'baseline', 'storeStep', 'staffing', 'recall', 'attribution'],
+    // v1.3 候选：消体负责人（本场唯一 A）与业务授权管理岗（沙箱模拟授权登记）
+    '消体负责人': ['activity', 'delivery', 'experience', 'recall', 'attribution', 'onsiteSale'],
+    '业务授权管理岗': ['saleApproval'],
     '财务': ['cost', 'baseline'],
     '城市经理': ['decision'],
     '预算端': ['budgetReceipt'],
@@ -221,6 +225,8 @@
       if (event.eventType === 'budgetReceipt' && s.channel !== CONFIG.budgetChannel) return reject('拒绝：非预算来源');
       if (event.context.city !== s.city) return reject('责任范围不符（城市）');
       if (s.scope !== '*' && event.context.community !== s.scope) return reject('责任范围不符（小区）');
+      var why13 = gate13(s, event);
+      if (why13) return reject(why13);
       if (s.role === '美顾') {
         var t = taskOf(event.context.task);
         if (!t) return reject('原任务不存在');
@@ -483,6 +489,140 @@
     }
     function nextCandidate(ctx) { var v = investmentAdvice(ctx); return Object.assign({ text: v.notice }, v); }
 
+    // ════ v1.3 候选：消体负责人一场 ════
+    var BRAND_NAMES = opts.brandNames || {};
+    function norm(x) { return String(x || '').replace(/[\s〔〕「」“”"'·．.。，,]/g, '').toLowerCase(); }
+    function activityOf(ref) { return latest(function (e) { return e.eventType === 'activity' && e.payload.activityRef === ref; })[0] || null; }
+    function approvalOf(ref) { return latest(function (e) { return e.eventType === 'saleApproval' && e.payload.approvalRef === ref; })[0] || null; }
+    // 由居民原话推导结果：先问记得哪个品牌、什么特点，再匹配本场目标
+    function recallResults(p, act) {
+      var target = act ? BRAND_NAMES[act.payload.brandRef] || act.payload.brandRef : null;
+      var b = p.brandAnswer === 'named' ? (target && norm(p.statedBrand) === norm(target) ? 'recalled' : p.statedBrand ? 'notRecalled' : 'UNKNOWN')
+        : p.brandAnswer === 'cannotRecall' ? 'notRecalled' : 'UNKNOWN';           // unnamed／refused／none → UNKNOWN
+      var pt = p.pointAnswer === 'cannotRecall' ? 'notRecalled' : 'UNKNOWN';    // 说出的卖点须由 V 核定后才能记 recalled／notRecalled
+      if (p.stage === 'followUp' && !p.actualAt) { b = 'UNKNOWN'; pt = 'UNKNOWN'; }  // 未复访
+      return { brandResult: b, pointResult: pt };
+    }
+    function gate13(s, e) {
+      var p = e.payload, t = e.eventType;
+      if (t === 'activity') {
+        if (s.role !== '消体负责人' || p.ownerPersonRef !== s.person) return '场次负责人须为登录的消体负责人本人';
+        if (assigneesOf(e.context.task).indexOf(s.person) < 0) return '原任务未分派给本人';
+        var cur = activityOf(p.activityRef);
+        if (cur && cur.payload.ownerPersonRef !== p.ownerPersonRef) return '本场已有唯一负责人（' + cur.payload.ownerPersonRef + '）';
+        if (p.sandboxSaleApprovalRef) { var ap = approvalOf(p.sandboxSaleApprovalRef); if (!ap || ap.payload.revoked || ap.payload.activityRef !== p.activityRef) return '开启现场售卖须引用本场有效的模拟授权'; }
+      }
+      if (t === 'delivery' && p.activityRef) {
+        if (!activityOf(p.activityRef)) return '场次不存在';
+        if (p.verdict === 'submitted') {
+          if (p.personRef !== s.person) return '只能提交本人交付，不能替同事报';
+          if (assigneesOf(e.context.task).indexOf(s.person) < 0) return '原任务未分派给本人';
+        } else {
+          if (s.role !== '区域销售运营') return '不能核验交付（' + s.role + ' 无核验权；负责人不得自验）';
+          if (p.personRef === s.person) return '拒绝自验：核验人与提交人相同';
+        }
+      }
+      if (t === 'delivery' && !p.activityRef && s.role === '消体负责人' && p.verdict !== 'submitted') return '不能核验交付（负责人不得自验）';
+      if (t === 'recall') {
+        var act = activityOf(p.activityRef);
+        if (!act) return '场次不存在';
+        if (SB_ROSTER_IDS().indexOf(p.respondentRef) >= 0) return '受访者不能是员工：销售人员讲过的内容不能充当居民回答';
+        if (p.stage === 'onSiteUnaided' && p.promptMode !== 'unaided') return '提示后作答不能记为当场无提示';
+        if (p.stage === 'followUp' && !p.plannedAt) return '复访须记录约定时点';
+        var cur2 = current(e.sourceSystem, e.sourceLine, 'recall');
+        if (cur2 && cur2.payload.stage !== p.stage) return '复访不能覆盖当场记录（另起一条）';
+        var exp = recallResults(p, act);
+        if (s.role === '区域销售运营') {
+          // V 独立核定：说出卖点的，可核定 recalled／notRecalled；其余须与原话推导一致
+          if (p.brandResult !== exp.brandResult) return '品牌结果与居民原话不符';
+          var vCanJudgePoint = p.pointAnswer === 'named' && !(p.stage === 'followUp' && !p.actualAt);
+          if (!vCanJudgePoint && p.pointResult !== exp.pointResult) return '卖点结果与居民原话不符';
+        } else if (p.brandResult !== exp.brandResult || p.pointResult !== exp.pointResult) return '结果须由居民原话推导（品牌 ' + exp.brandResult + '，卖点 ' + exp.pointResult + '）';
+      }
+      if (t === 'attribution') {
+        if (!activityOf(p.activityRef)) return '场次不存在';
+        if (p.state !== 'pending' && s.role !== '区域销售运营') return '活动归属只能由区域销售运营核定或撤证';
+      }
+      if (t === 'saleApproval' && s.role !== '业务授权管理岗') return '只有业务授权管理岗能登记模拟授权';
+      if (t === 'onsiteSale') return saleCheck(s, e);
+      return null;
+    }
+    // 现场售卖：逐笔按登录身份、本场、地点、SKU、事前签发与有效时段校验；不靠页面开关
+    function saleCheck(s, e) {
+      var p = e.payload, act = activityOf(p.activityRef);
+      if (!act) return '场次不存在';
+      if (!p.approvalRef) return '现场售卖默认关闭：无授权凭证';
+      var ap = approvalOf(p.approvalRef);
+      if (!ap) return '授权凭证不存在';
+      var a = ap.payload, sold = Date.parse(p.soldAt);
+      // 先报具体原因，最后才报本场是否开启
+      if (a.revoked) return '授权已撤销';
+      if (a.activityRef !== p.activityRef) return '错场：授权不属于本场';
+      if (a.placeRef !== p.placeRef) return '错地点：授权地点为 ' + a.placeRef;
+      if (a.sku !== e.context.sku) return '错 SKU：授权 SKU 为 ' + a.sku;
+      if (a.grantedRoles.indexOf(s.role) < 0) return '岗位不在授权范围';
+      if (Date.parse(a.issuedAt) > sold) return '事后签发：授权签发晚于交易';
+      if (sold < Date.parse(a.validFrom) || sold > Date.parse(a.validTo)) return '不在授权有效时段（已过期或未生效）';
+      if (act.payload.sandboxSaleApprovalRef !== p.approvalRef) return '本场未开启现场售卖（默认关闭）';
+      return null;
+    }
+    function SB_ROSTER_IDS() { return roster.map(function (r) { return r.person; }); }
+
+    // 场次视图：唯一 A、状态、各人交付、可购、记忆、居民选择、归属、现场售卖
+    function activityView(ref, at) {
+      at = at || clock();
+      var act = activityOf(ref), now = Date.parse(at);
+      var task = act ? act.context.task : null;
+      var owner = act ? act.payload.ownerPersonRef : null;
+      var dl = latest(function (e) { return e.eventType === 'delivery' && e.payload.activityRef === ref; });
+      var people = {};
+      dl.forEach(function (e) {
+        var p = e.payload.personRef, x = people[p] || (people[p] = { person: p, submitted: null, verdict: '未提交', role: null });
+        if (e.payload.verdict === 'submitted' && e.actorPerson === p) { x.submitted = e.receivedAt; x.role = e.actorRole; if (x.verdict === '未提交') x.verdict = 'submitted'; }
+      });
+      dl.forEach(function (e) { if (e.payload.verdict !== 'submitted' && people[e.payload.personRef] && people[e.payload.personRef].submitted) people[e.payload.personRef].verdict = e.payload.verdict; });
+      var list = Object.keys(people).map(function (k) { return people[k]; }).filter(function (x) { return x.submitted; });
+      var ownerD = people[owner] || null;
+      var state = !act ? 'assigned' : !ownerD || !ownerD.submitted ? 'accepted' : ownerD.verdict === 'verified' ? 'verified' : ownerD.verdict === 'returned' ? 'returned' : 'submitted';
+      var completed = state === 'verified' && list.every(function (x) { return x.verdict === 'verified'; });
+      // 可购（本场门店节点与 SKU）
+      var avail = act ? latest(function (e) { return e.eventType === 'channel' && e.context.sku === act.context.sku && e.payload.availability !== undefined; }).map(function (e) {
+        var vu = e.payload.validUntil, st = e.payload.availability !== 'available' ? (e.payload.availability === 'unavailable' ? '不可购｜请渠道负责人更正指引' : '未知｜待核')
+          : !vu ? '待核（原记录缺有效期）' : Date.parse(vu) < now ? '已过期｜请渠道负责人更新' : '可购';
+        return { channel: e.context.channel, node: e.context.node, availability: e.payload.availability, validUntil: vu, observedAt: e.observedAt, status: st, proof: e.payload.resourceProofRef };
+      }) : [];
+      // 记忆：当场与复访分列；撤回为 UNKNOWN；核验状态独立
+      var rec = latest(function (e) { return e.eventType === 'recall' && e.payload.activityRef === ref; }).map(function (e) {
+        var p = e.payload, w = p.status === 'withdrawn';
+        return { line: e.sourceLine, respondent: p.respondentRef, stage: p.stage, plannedAt: p.plannedAt, actualAt: p.actualAt, promptMode: p.promptMode,
+          brandResult: w ? 'UNKNOWN' : p.brandResult, pointResult: w ? 'UNKNOWN' : p.pointResult, statedBrand: p.statedBrand, statedPoint: p.statedPoint,
+          withdrawn: w, verified: isVerified(e), version: e.version, history: st.events.filter(function (x) { return x.eventType === 'recall' && x.sourceLine === e.sourceLine; }).length };
+      });
+      // 居民选择（与销售分开）
+      var exps = latest(function (e) { return e.eventType === 'experience' && e.payload.activityRef === ref; });
+      function sumOrUnknown(f) { if (!exps.length) return null; var v = 0; for (var i = 0; i < exps.length; i++) { var x = exps[i].payload[f]; if (x === null || x === undefined) return null; v += x; } return v; }
+      var choices = { records: exps.length, visitors: sumOrUnknown('visitorCount'), samples: sumOrUnknown('sampleQty'), sampleUnit: exps.length ? exps[0].payload.sampleUnit || null : null,
+        consents: exps.filter(function (e) { return e.payload.consentFollowupRef; }).length, members: exps.filter(function (e) { return e.payload.memberRef; }).length };
+      // 活动归属：仅 V 已核的行投影入本场；撤证回待核；渠道净销只读引用
+      var pos = projectPOS(st.events);
+      // 按本场档期取原行净额；其他档期的退款单列为轨迹（按实际退款期冲减，不并入本档）
+      var period = act ? act.context.period : null;
+      var netOf = function (k) { return pos.lines.filter(function (l) { return (l.key === k || l.original === k) && l.period === period; }).reduce(function (a, l) { return a + l.amount; }, 0); };
+      var laterOf = function (k) { return pos.lines.filter(function (l) { return l.original === k && l.period !== period; }).map(function (l) { return { key: l.key, period: l.period, day: l.day, amount: l.amount }; }); };
+      var attr = latest(function (e) { return e.eventType === 'attribution' && e.payload.activityRef === ref; }).map(function (e) {
+        var verifiedNow = e.payload.state === 'verified' && isVerified(e);
+        return { key: e.payload.tradeLineKey, state: verifiedNow ? 'verified' : e.payload.state === 'withdrawn' ? '待核（已撤证）' : 'pending', proof: e.payload.proofRef, net: netOf(e.payload.tradeLineKey), laterRefunds: laterOf(e.payload.tradeLineKey), versions: st.events.filter(function (x) { return x.eventType === 'attribution' && x.sourceLine === e.sourceLine; }).length };
+      });
+      var attributed = attr.filter(function (x) { return x.state === 'verified'; }).reduce(function (a, x) { return a + x.net; }, 0);
+      var sales = latest(function (e) { return e.eventType === 'onsiteSale' && e.payload.activityRef === ref; }).map(function (e) {
+        var linked = pos.lines.some(function (l) { return l.key === e.payload.tradeLineKey; });
+        return { key: e.payload.tradeLineKey, amount: e.payload.amount, approvalRef: e.payload.approvalRef, soldAt: e.payload.soldAt, by: e.actorPerson, state: linked ? '已关联 POS 原行' : '模拟交易已记录，待 POS 原行（不计净销）' };
+      });
+      return { activity: act, owner: owner, state: state, completed: completed, deliveries: list, availability: avail, recall: rec, choices: choices,
+        attribution: attr, attributedVerified: attributed, onsiteSales: sales, saleOpen: !!(act && act.payload.sandboxSaleApprovalRef && approvalOf(act.payload.sandboxSaleApprovalRef) && !approvalOf(act.payload.sandboxSaleApprovalRef).payload.revoked) };
+    }
+    function channelNet(channel, period) { var pos = projectPOS(st.events); return pos.lines.filter(function (l) { return l.channel === channel && (!period || l.period === period); }).reduce(function (a, l) { return a + l.amount; }, 0); }
+
     // 决定草稿：按保存当时的系统建议检查动作与理由，并留存建议快照（决定事件的 evidence 引用它）
     function draftDecision(session, d) {
       var s = sessionOf(session);
@@ -550,6 +690,7 @@
       setSnapshot: function (ref, data) { st.snapshots[ref] = data; persist(); },
       draftDecision: draftDecision, decisionHistory: decisionHistory,
       storeChain: storeChain, staffView: staffView, laborView: laborView, nextCandidate: nextCandidate, investmentAdvice: investmentAdvice,
+      activityOf: activityOf, approvalOf: approvalOf, activityView: activityView, recallResults: recallResults, channelNet: channelNet,
       snapshot: function (ref) { return st.snapshots[ref] || null; },
       tasksOf: tasksOf, assigneesOf: assigneesOf, deliveryView: deliveryView, targetAsOf: targetAsOf, allocationView: allocationView,
       activity: function (ref) { return st.activities[ref] || null; },

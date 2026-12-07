@@ -20,7 +20,7 @@
   var ledger = Core.createLedger({
     load: function () { try { return JSON.parse(store.get(KEY)); } catch (e) { return null; } },
     save: function (s) { store.set(KEY, JSON.stringify(s)); }
-  }, { roster: SB.ROSTER, grants: grants });
+  }, { roster: SB.ROSTER, grants: grants, brandNames: SB.BRANDS });
   SB.seed(Core, ledger);
 
   var App = { ledger: ledger, session: null, tab: 'xm', host: 'module', msg: null, containers: [] };
@@ -86,7 +86,12 @@
       kv([['本档销售行（体验不计）', String(pos.lines.filter(function (l) { return l.kind === 'sale'; }).length), 'ou-ba-salelines'], ['交付状态', del.length ? '已上报主管（' + esc(del[0].payload.verdict) + '）' : '未上报', 'ou-ba-delivery']]) +
       '<button class="ou-btn ghost" data-act="exp-deliver" id="ou-exp-deliver"' + (mine.length ? '' : ' disabled') + '>提交交付，上报主管</button>' +
       '<div class="ou-note">下一步：渠道负责人落实购买触点；本页不显示 ROI 与放款。</div>');
-    return taskCard() + form + saved;
+    var act = ledger.activityOf(AC.ref);
+    var scene = act ? card('本场体验 · ' + esc(L(AC.ref)) + '（与原任务关联）', kv([['主题', esc(act.payload.theme)], ['目标品牌／卖点', esc(SB.BRANDS[act.payload.brandRef]) + ' ／ ' + esc(act.payload.sellingPoint)], ['负责人', esc(act.payload.ownerPersonRef)]]) +
+      '<div class="ou-row"><label>体验人次<input id="ou-ba-visitors" type="number" value="1"></label><label>样品数量<input id="ou-ba-samples" type="number" value="0"></label><label>单位<input id="ou-ba-unit" value="份"></label></div>' +
+      '<div class="ou-row"><label>自愿跟进引用（无则留空）<input id="ou-ba-consent" value=""></label><label>有效会员引用（无则留空）<input id="ou-ba-member" value=""></label></div>' +
+      '<div class="ou-btns"><button class="ou-btn ghost" data-act="ba-scene-exp" id="ou-ba-scene-exp">记录本场居民选择</button><button class="ou-btn ghost" data-act="el-deliver" id="ou-ba-scene-deliver">提交本人交付（本场）</button></div>', ' id="ou-ba-scene"') + recallForm() + activityCard('read') : '';
+    return taskCard() + form + saved + scene;
   }
 
   // ── ② 渠道负责人：落实居民实际可购买的触点 ───────────────────────────
@@ -98,6 +103,7 @@
         '<label>履约节点<select id="ou-ch-node"><option value="SIM-WSC">吴所村社区店（门店）</option><option value="SIM-O2O-HUB">O2O 前置仓（占位）</option></select></label></div>' +
         '<label>店主承诺／协议引用<input id="ou-ch-agr" value="SIM-AGR-WSC-01"></label>' +
         '<div class="ou-row"><label>价盘引用<input id="ou-ch-price" value="SIM-PRICE-NJ-01"></label><label>资源兑现凭证<input id="ou-ch-proof" value=""></label></div>' +
+        '<div class="ou-row"><label>可购状态<select id="ou-ch-avail"><option value="">（不填）</option><option value="available">可购</option><option value="unavailable">不可购</option><option value="unknown">未知</option></select></label><label>有效至（南京）<input id="ou-ch-valid" type="datetime-local" value=""></label></div>' +
         '<button class="ou-btn" data-act="ch-save" id="ou-ch-save">登记触点</button>' +
         '<div class="ou-note">只记录触点、承诺与兑现；不代录消费者购买（POS 由区域销售运营导入）。</div>') +
       chainCard(false) +
@@ -132,7 +138,7 @@
       '<button class="ou-mini ghost" data-act="ops-c02" id="ou-ops-c02">注入：同一成交又被另一小区报</button><button class="ou-mini ghost" data-act="ops-xrefund" id="ou-ops-xrefund">注入：跨档退款 50（12-03 指回 S4）</button></div>') +
       card('小区归属与城市合计（本档 ' + esc(L(C.period)) + '）', posSummary(p) + nodeRows(p) + '<div class="ou-note">日合计 = 小区归属合计 = 城市合计；待归属余额单列，不猜测匹配。同一门店服务多个小区，城市只按原单行计一次。</div>', ' id="ou-pos-summary"') +
       (p.otherPeriods.length ? card('其他档期（按实际退款期冲减）', '<div id="ou-other-periods">' + p.otherPeriods.map(function (l) { return '<div class="ou-line">' + esc(l.period) + ' · ' + esc(l.day) + ' · ' + esc(l.key.replace('SIM-TX-', '')) + ' ' + yuan(l.amount) + (l.original ? ' → 指回原成交 ' + esc(l.original) + '（' + esc(l.originalPeriod) + ' ' + esc(l.originalDay) + '，归属 ' + esc(L(l.area)) + '）' : '') + '</div>'; }).join('') + '</div>') : '') +
-      deliveryCard() + chainCard(true) + staffCard(true) +
+      deliveryCard() + (ledger.activityOf(AC.ref) ? activityCard('ops') : '') + chainCard(true) + staffCard(true) +
       card('原单行（成交与退款）', p.lines.length ? '<table class="ou-tbl" id="ou-pos-table"><tr><th>交易键</th><th>有效日</th><th>渠道</th><th>归属</th><th>金额</th><th>核验</th></tr>' + lines + '</table>' + ful : '<div class="ou-empty">尚未导入</div>') +
       card('冲突与待核（' + cf.length + '）', '<div id="ou-conflicts">' + (cf.map(function (c) { return '<div class="ou-line">' + tag('待核', 'red') + ' ' + esc(c.key) + (c.kind === '归属冲突' ? '（归属冲突）：已接收 ' + esc(c.old) + '，新报 ' + esc(c.incoming) + '（金额只计一次，归属待核）' : '：已接收 ' + yuan(c.old) + '，新报 ' + yuan(c.incoming) + '（保留已接收值）') + '</div>'; }).join('') || '<div class="ou-empty">无</div>') + '</div>');
   }
@@ -185,6 +191,72 @@
       ['已核成本', yuan(cv.finance.cost) + (nc.labor.length ? '（人工：' + esc(nc.labor.map(function (x) { return x.state; }).join('、')) + '）' : ''), 'ou-cand-cost']
     ]) + adviceItems(nc, 'ou-cand-pending') +
       '<div class="ou-notice amber" id="ou-cand-action">投资建议：' + esc(nc.notice) + '（对应「' + esc(Core.ACTION_LABEL[nc.action]) + '」）</div>', ' id="ou-cand-card"');
+  }
+  var AC = SB.ACTIVITY, RES = { recalled: '回忆出', notRecalled: '未回忆出', UNKNOWN: 'UNKNOWN' };
+  var STATE13 = { assigned: '已分派（待接单）', accepted: '已接单', submitted: '已提交（待核）', verified: '已核', returned: '退回修订' };
+  function aView() { return ledger.activityView(AC.ref, Core.nowIso()); }
+  function activityCard(mode) {   // mode: owner／ops／read
+    var v = aView(), a = v.activity;
+    var head = a ? kv([['团队', esc(AC.team)], ['唯一 A（负责人）', esc(v.owner)], ['主题', esc(a.payload.theme)], ['目标品牌', esc(SB.BRANDS[a.payload.brandRef] || a.payload.brandRef)], ['目标卖点', esc(a.payload.sellingPoint)],
+      ['地点／时间', esc(L(a.payload.placeRef)) + ' · ' + esc(a.payload.scheduledAt.replace('T', ' ').slice(0, 16))], ['现场售卖', v.saleOpen ? '已开启（模拟授权 ' + esc(a.payload.sandboxSaleApprovalRef) + '）' : '关闭（默认）', 'ou-act-sale']]) : '<div class="ou-empty">尚未接单</div>';
+    var st = kv([['场次状态', STATE13[v.state] || v.state, 'ou-act-state'], ['场次完成', v.completed ? '完成（已核交付推导）' : '未完成', 'ou-act-done']]);
+    var dl = '<div id="ou-act-deliveries">' + (v.deliveries.map(function (d) {
+      var t = d.verdict === 'verified' ? tag('已核', 'green') : d.verdict === 'returned' ? tag('退回', 'red') : tag('待核', 'amber');
+      var b = mode === 'ops' && d.verdict === 'submitted' ? ' <button class="ou-mini" data-act="el-verify" data-p="' + esc(d.person) + '" data-v="verified">核验</button><button class="ou-mini ghost" data-act="el-verify" data-p="' + esc(d.person) + '" data-v="returned">退回</button>' : '';
+      return '<div class="ou-line" data-person="' + esc(d.person) + '">' + esc(d.person) + '（' + esc(d.role || '') + '）本人交付 ' + t + b + '</div>';
+    }).join('') || '<div class="ou-empty">尚无交付</div>') + '</div>';
+    var av = '<div id="ou-act-avail">' + (v.availability.map(function (x) { return '<div class="ou-line">' + esc(x.channel) + ' → ' + esc(L(x.node)) + '：<b>' + esc(x.status) + '</b>' + (x.validUntil ? ' · 有效至 ' + esc(x.validUntil.slice(0, 16).replace('T', ' ')) : '') + ' · 观察 ' + esc((x.observedAt || '').slice(0, 16).replace('T', ' ')) + '</div>'; }).join('') || '<div class="ou-empty">渠道负责人尚未确认可购</div>') + '</div>';
+    var rc = '<div id="ou-act-recall">' + (v.recall.map(function (r) {
+      var b = mode === 'ops' && !r.withdrawn ? (r.verified ? '' : ' <button class="ou-mini" data-act="el-recall-verify" data-line="' + esc(r.line) + '">核验</button>') + ' <button class="ou-mini ghost" data-act="el-recall-withdraw" data-line="' + esc(r.line) + '">撤回</button>' : '';
+      return '<div class="ou-line" data-line="' + esc(r.line) + '">' + esc(r.respondent) + ' · ' + (r.stage === 'onSiteUnaided' ? '当场无提示' : '约定复访') + (r.stage === 'followUp' ? '（约定 ' + esc((r.plannedAt || '').slice(5, 16).replace('T', ' ')) + '；实际 ' + (r.actualAt ? esc(r.actualAt.slice(5, 16).replace('T', ' ')) + '，' + (r.promptMode === 'aided' ? '提示后' : '无提示') : '未复访') + '）' : '') +
+        '：品牌 <b>' + RES[r.brandResult] + '</b>，卖点 <b>' + RES[r.pointResult] + '</b> ' + (r.withdrawn ? tag('已撤回', 'red') : r.verified ? tag('已核', 'green') : tag('待核', 'amber')) + ' <span class="ou-sub">v' + r.version + '（' + r.history + ' 版）</span>' + b + '</div>';
+    }).join('') || '<div class="ou-empty">尚无反馈</div>') + '</div>';
+    var c = v.choices, u = function (x) { return x === null ? 'UNKNOWN' : x; };
+    var ch = kv([['体验人次', String(u(c.visitors)), 'ou-act-visitors'], ['样品', c.samples === null ? 'UNKNOWN' : c.samples + (c.sampleUnit || ''), 'ou-act-samples'], ['自愿跟进', String(c.consents), 'ou-act-consents'], ['入会', String(c.members), 'ou-act-members']]);
+    var at = '<div id="ou-act-attr">' + (v.attribution.map(function (x) {
+      var b = mode === 'ops' ? (x.state !== 'verified' ? ' <button class="ou-mini" data-act="el-attr" data-v="verified" data-key="' + esc(x.key) + '">核定</button>' : '') + (x.state === 'verified' ? ' <button class="ou-mini ghost" data-act="el-attr" data-v="withdrawn" data-key="' + esc(x.key) + '">撤证</button>' : '') : '';
+      return '<div class="ou-line">' + esc(x.key.replace('SIM-TX-', '')) + ' · 原行净额 ' + yuan(x.net) + ' · ' + (x.state === 'verified' ? tag('已核归属', 'green') : tag(esc(x.state), 'amber')) + ' · 依据 ' + esc(x.proof) + ' <span class="ou-sub">（' + x.versions + ' 版）</span>' + b + (x.laterRefunds && x.laterRefunds.length ? '<br><span class="ou-sub">其他档期退款轨迹：' + x.laterRefunds.map(function (r) { return esc(r.period) + ' ' + esc(r.day) + ' ' + yuan(r.amount); }).join('；') + '（按实际退款期冲减）</span>' : '') + '</div>';
+    }).join('') || '<div class="ou-empty">尚无归属关联</div>') + '</div>' + kv([['本场已核归属', yuan(v.attributedVerified), 'ou-act-attributed'], ['O2O 渠道净销（只读引用）', yuan(ledger.channelNet('O2O', C.period)), 'ou-act-channel']]) +
+      '<div class="ou-note">活动归属只读引用 POS 原行，不能直接作为企业净增量；净增量仍由财务按原口径核。</div>';
+    var sl = v.onsiteSales.length ? '<div id="ou-act-sales">' + v.onsiteSales.map(function (x) { return '<div class="ou-line">' + esc(x.key) + ' ' + yuan(x.amount) + ' · ' + esc(x.by) + ' · 授权 ' + esc(x.approvalRef) + ' · ' + esc(x.state) + '</div>'; }).join('') + '</div>' : '';
+    return card('本场体验 · ' + esc(L(AC.ref)), head + st + '<div class="ou-h" style="margin-top:8px">各岗本人交付</div>' + dl + '<div class="ou-h" style="margin-top:8px">居民在哪里买得到</div>' + av +
+      '<div class="ou-h" style="margin-top:8px">品牌与卖点记忆（居民本人回答）</div>' + rc + '<div class="ou-h" style="margin-top:8px">居民选择（与销售分开）</div>' + ch +
+      '<div class="ou-h" style="margin-top:8px">活动归属</div>' + at + (sl ? '<div class="ou-h" style="margin-top:8px">现场售卖（模拟）</div>' + sl : '') +
+      '<div class="ou-note">完成条件：实际交付已提交并经区域销售运营核对；允许全场无购买、无入会、无反馈。活动完成或回忆成功均不触发投资签认。</div>', ' id="ou-act-card"');
+  }
+  function recallForm() {
+    return card('记录居民反馈（先问记得哪个品牌、什么特点，再匹配）', '<div class="ou-row"><label>受访者匿名编号<input id="ou-rc-resp" value="R-001"></label><label>阶段<select id="ou-rc-stage"><option value="onSiteUnaided">当场无提示</option><option value="followUp">约定复访</option></select></label><label>提示方式<select id="ou-rc-prompt"><option value="unaided">无提示</option><option value="aided">提示后</option></select></label></div>' +
+      '<div class="ou-row"><label>品牌回答<select id="ou-rc-banswer"><option value="named">说出品牌名</option><option value="unnamed">只说记得品牌、未说名称</option><option value="cannotRecall">明确想不起</option><option value="refused">拒答</option><option value="none">未回答</option></select></label><label>居民说出的品牌名<input id="ou-rc-brand" value="' + esc(SB.BRANDS[AC.brandRef]) + '"></label></div>' +
+      '<div class="ou-row"><label>卖点回答<select id="ou-rc-panswer"><option value="cannotRecall">明确想不起</option><option value="named">说出特点</option><option value="refused">拒答</option><option value="none">未回答</option></select></label><label>居民说出的特点<input id="ou-rc-point" value=""></label></div>' +
+      '<div class="ou-row"><label>约定复访（南京）<input id="ou-rc-planned" type="datetime-local" value=""></label><label>实际时间（未复访留空）<input id="ou-rc-actual" type="datetime-local" value="2026-12-01T11:05"></label></div>' +
+      '<label>依据（录音／问卷编号）<input id="ou-rc-proof" value="SIM-AUDIO-R001"></label><button class="ou-btn ghost" data-act="el-recall" id="ou-rc-save">保存反馈</button>' +
+      '<div class="ou-note">只记居民本人回答；销售人员讲过的不能当作回答。拒答、未复访、空缺为 UNKNOWN；明确说想不起才记「未回忆出」。只传匿名编号。</div>', ' id="ou-rc-form"');
+  }
+
+  // ── 消体负责人 ──
+  function panelEL() {
+    var a = ledger.activityOf(AC.ref), t = ledger.tasksOf(C.task).find(function (x) { return x.payload.assignee === App.session.person; });
+    var task = card('原任务 · ' + esc(C.task) + '（分派给本人）', kv([['本人任务', esc(t ? t.payload.action : '未分派')], ['上级目标', esc(L(C.target))], ['小区 × SKU × 档期', esc(L(C.community)) + ' × ' + esc(L(C.sku)) + ' × ' + esc(L(C.period))], ['结果截止', esc(t && t.payload.resultDue ? t.payload.resultDue.slice(0, 16).replace('T', ' ') : '—')]]), ' id="ou-el-task"');
+    var accept = a ? '' : card('本场体验 · 接单与设计', '<label>主题<input id="ou-el-theme" value="' + esc(AC.theme) + '"></label>' +
+      '<div class="ou-row"><label>目标品牌<select id="ou-el-brand">' + Object.keys(SB.BRANDS).map(function (k) { return '<option value="' + esc(k) + '">' + esc(SB.BRANDS[k]) + '</option>'; }).join('') + '</select></label><label>目标卖点<input id="ou-el-point" value="' + esc(AC.sellingPoint) + '"></label></div>' +
+      '<div class="ou-row"><label>地点<input id="ou-el-place" value="' + esc(AC.placeRef) + '"></label><label>时间（南京）<input id="ou-el-at" type="datetime-local" value="2026-12-01T10:00"></label></div>' +
+      '<button class="ou-btn" data-act="el-accept" id="ou-el-accept">接单</button>');
+    var acts = a ? card('本场操作', '<div class="ou-btns"><button class="ou-btn ghost" data-act="el-deliver" id="ou-el-deliver">提交本人交付（组织记录）</button></div>' +
+      '<div class="ou-row"><label>提议活动归属（交易键）<input id="ou-el-attr-key" value="SIM-TX-NJ-S4"></label><label>关联依据<input id="ou-el-attr-proof" value="SIM-COUPON-ACT01（本场专属入口券码）"></label></div><button class="ou-mini ghost" data-act="el-attr-propose" id="ou-el-attr">提议关联（待运营核定）</button>' +
+      '<div class="ou-h" style="margin-top:10px">现场售卖（默认关闭；逐笔按授权校验）</div><div class="ou-row"><label>模拟授权编号<input id="ou-el-appr" value="SIM-SALE-AUTH-OK"></label><label>金额<input id="ou-el-amt" type="number" value="25"></label></div>' +
+      '<div class="ou-row"><label>地点<input id="ou-el-splace" value="' + esc(AC.placeRef) + '"></label><label>交易时间（南京）<input id="ou-el-sold" type="datetime-local" value="2026-12-01T11:30"></label></div>' +
+      '<div class="ou-btns"><button class="ou-mini ghost" data-act="el-open-sale" id="ou-el-open">本场引用此授权开启</button><button class="ou-mini" data-act="el-sale" id="ou-el-sale">记录一笔模拟交易</button></div>' +
+      '<div class="ou-note">负责人不能核验本人交付，也不能核定归属；不写 POS、放款或投资决定。</div>') + recallForm() : '';
+    return task + accept + activityCard('owner') + acts;
+  }
+  // ── 业务授权管理岗 ──
+  function panelAUTHZ() {
+    var list = ledger.latest(function (e) { return e.eventType === 'saleApproval'; });
+    return card('现场售卖 · 模拟授权登记（ASSUMPTION；真实授权来源 UNKNOWN）', '<div class="ou-row"><label>授权编号<input id="ou-az-ref" value="SIM-SALE-AUTH-OK"></label><label>场次<input id="ou-az-act" value="' + esc(AC.ref) + '"></label></div>' +
+      '<div class="ou-row"><label>地点<input id="ou-az-place" value="' + esc(AC.placeRef) + '"></label><label>SKU<input id="ou-az-sku" value="NJ-01"></label><label>有权岗位（逗号分隔）<input id="ou-az-roles" value="消体负责人,美顾"></label></div>' +
+      '<div class="ou-row"><label>签发时间<input id="ou-az-issued" type="datetime-local" value="2026-11-30T18:00"></label><label>生效<input id="ou-az-from" type="datetime-local" value="2026-12-01T09:00"></label><label>失效<input id="ou-az-to" type="datetime-local" value="2026-12-01T17:00"></label></div>' +
+      '<label>授权来源<input id="ou-az-src" value="SIM-授权来源（ASSUMPTION；真实来源 UNKNOWN）"></label><button class="ou-btn ghost" data-act="az-save" id="ou-az-save">登记</button>') +
+      card('已登记授权', '<div id="ou-az-list">' + (list.map(function (e) { var p = e.payload; return '<div class="ou-line" data-appr="' + esc(p.approvalRef) + '"><b>' + esc(p.approvalRef) + '</b> · ' + esc(p.activityRef) + ' · ' + esc(p.placeRef) + ' · ' + esc(p.sku) + ' · 签发 ' + esc(p.issuedAt.slice(5, 16).replace('T', ' ')) + ' · 有效 ' + esc(p.validFrom.slice(5, 16).replace('T', ' ')) + '～' + esc(p.validTo.slice(11, 16)) + ' · ' + (p.revoked ? tag('已撤销', 'red') : tag('有效', 'green') + ' <button class="ou-mini ghost" data-act="az-revoke" data-ref="' + esc(p.approvalRef) + '">撤销</button>') + '</div>'; }).join('') || '<div class="ou-empty">无</div>') + '</div>');
   }
   function nodeRows(p) {
     var n = p.nodes || {};
@@ -280,7 +352,7 @@
           (h.suggestion.labor && h.suggestion.labor.length ? '，人工 ' + esc(h.suggestion.labor.map(function (x) { return x.state; }).join('、')) : '') + '；当时待核：' + esc((h.suggestion.items || []).map(function (x) { return x.what + '｜' + x.role + (x.material ? '（影响建议）' : ''); }).join('；') || '无') + '</span>' : '') +
         '<br><span class="ou-sub">理由：' + esc(h.reason) + '</span><br><span class="ou-sub">依据：' + esc(h.basisRefs.join('、') || '无') + ' · 版本：' + h.versions.map(function (v) { return 'v' + v.version + ' ' + v.state; }).join(' → ') + '</span></div>';
     }).join('') || '<div class="ou-empty">尚无决定</div>') + '</div>');
-    return first + candidateCard(adv) + form + list + chainCard(false) + staffCard(false) + laborCard(false) + trailCard();
+    return first + candidateCard(adv) + (ledger.activityOf(AC.ref) ? activityCard('read') : '') + form + list + chainCard(false) + staffCard(false) + laborCard(false) + trailCard();
   }
 
   function booksCard() {
@@ -302,7 +374,7 @@
       card('沙箱', '<button class="ou-mini ghost" data-act="reset" id="ou-reset">清空本机沙箱底账</button>');
   }
 
-  var MAIN = { '美顾': panelBA, '渠道负责人': panelCH, '区域销售运营': panelOPS, '财务': panelFIN, '城市经理': panelCM };
+  var MAIN = { '美顾': panelBA, '渠道负责人': panelCH, '区域销售运营': panelOPS, '财务': panelFIN, '城市经理': panelCM, '消体负责人': panelEL, '业务授权管理岗': panelAUTHZ };
   function body(tab) {
     var s = App.session;
     if (!s) return '<div class="ou-empty">请先登录</div>';
@@ -357,9 +429,10 @@
         payload: { taskRef: C.task, personRef: App.session.person, orderRef: null, verdict: 'submitted' } })), '交付已上报主管（原任务 ' + C.task + '）');
     },
     'ch-save': function () {
-      var ch = val('ou-ch-channel'), node = val('ou-ch-node'), n = seq('CH');
-      report(ledger.write(sess(), Core.makeEvent({ id: 'SIM-' + n, sourceSystem: 'SIM-ICA', sourceLine: 'CH-' + ch + '-' + node, eventType: 'channel', context: ctx({ channel: ch, node: node }), actorRole: '渠道负责人', actorPerson: App.session.person, observedAt: stamp(),
-        payload: { nodeRef: node + '/' + ch, agreementRef: val('ou-ch-agr') || null, priceLadderRef: val('ou-ch-price') || null, resourceProofRef: val('ou-ch-proof') || null } })), '已登记触点：' + ch + ' → ' + L(node));
+      var ch = val('ou-ch-channel'), node = val('ou-ch-node'), n = seq('CH'), curCh = ledger.current('SIM-ICA', 'CH-' + ch + '-' + node, 'channel');
+      report(ledger.write(sess(), Core.makeEvent({ id: 'SIM-' + n, version: curCh ? curCh.version + 1 : 1, previousRef: curCh ? curCh.id : null, sourceSystem: 'SIM-ICA', sourceLine: 'CH-' + ch + '-' + node, eventType: 'channel', context: ctx({ channel: ch, node: node }), actorRole: '渠道负责人', actorPerson: App.session.person, observedAt: stamp(),
+        payload: (function () { var p = { nodeRef: node + '/' + ch, agreementRef: val('ou-ch-agr') || null, priceLadderRef: val('ou-ch-price') || null, resourceProofRef: val('ou-ch-proof') || null };
+          if (val('ou-ch-avail')) { p.availability = val('ou-ch-avail'); p.validUntil = val('ou-ch-valid') ? val('ou-ch-valid') + ':00+08:00' : null; } return p; })() })), '已登记触点：' + ch + ' → ' + L(node));
     },
     'ops-import': function () {
       var c = { STORED: 0, DUPLICATE: 0, CONFLICT: 0, REJECTED: 0 };
@@ -416,12 +489,65 @@
     },
     'ops-shift': function () {
       var ref = val('ou-sh-ref'), st0 = val('ou-sh-start'), en = val('ou-sh-end');
-      report(ledger.write(sess(), Core.makeEvent({ id: 'SIM-' + ref, sourceSystem: 'SIM-SHIFT', sourceLine: ref, eventType: 'staffing', context: ctx(), actorRole: '区域销售运营', actorPerson: App.session.person, observedAt: stamp(),
+      report(ledger.write(sess(), Core.makeEvent({ id: 'SIM-' + ref, sourceSystem: 'SIM-SHIFT', sourceLine: ref, eventType: 'staffing', context: ctx(), actorRole: '区域销售运营', actorPerson: App.session.person, observedAt: st0 + ':00+08:00',  // 观察时刻取班次进店时间：重复提交与点击时机无关
         payload: { personRef: val('ou-sh-person'), shiftRef: ref, activityRef: null, start: st0 + ':00+08:00', end: en ? en + ':00+08:00' : null, deliveryRef: null, sourceRef: (val('ou-sh-src') || 'SIM-SHIFT-SHEET') + '#' + ref } })), '已登记班次 ' + ref);
     },
     'fin-labor-included': function () { report(laborWrite({ amount: null, laborTreatment: 'included', includedIn: 'COST-SHOPPER（外包促销服务费）', revisionReason: null }, true), '已登记：外包费已含人工'); },
     'fin-labor-separate': function () { report(laborWrite({ amount: num('ou-labor-amount'), laborTreatment: 'separate', includedIn: null, revisionReason: val('ou-labor-reason') || null }, false), '已更正为另行发生，凭证待核（原记录保留）'); },
     'fin-labor-verify': function () { var cur = ledger.current('SIM-FIN', 'LABOR-WSC', 'cost'); if (!cur) { say('err', '尚未登记人工费用'); return; } report(laborWrite({ amount: cur.payload.amount, laborTreatment: cur.payload.laborTreatment, includedIn: cur.payload.includedIn, revisionReason: '劳务费凭证已核' }, true), '劳务费凭证已核'); },
+    'el-accept': function () {
+      report(ledger.write(sess(), Core.makeEvent({ id: 'SIM-ACT-WSC-01-v1', sourceSystem: 'SIM-ICA', sourceLine: 'ACT-WSC-01', eventType: 'activity', context: ctx(), actorRole: App.session.role, actorPerson: App.session.person, observedAt: stamp(),
+        payload: { activityRef: AC.ref, ownerPersonRef: App.session.person, theme: val('ou-el-theme'), brandRef: val('ou-el-brand'), sellingPoint: val('ou-el-point'), placeRef: val('ou-el-place'), scheduledAt: val('ou-el-at') + ':00+08:00', sandboxSaleApprovalRef: null } })), '已接单：' + AC.ref + '（本场唯一 A：' + App.session.person + '）');
+    },
+    'el-deliver': function () {
+      var n = seq('DLVA');
+      report(ledger.write(sess(), Core.makeEvent({ id: 'SIM-' + n, sourceSystem: 'SIM-ICA', sourceLine: 'DLVA-' + AC.ref + '-' + App.session.person, eventType: 'delivery', context: ctx(), actorRole: App.session.role, actorPerson: App.session.person, observedAt: stamp(),
+        payload: { taskRef: C.task, personRef: App.session.person, orderRef: null, verdict: 'submitted', activityRef: AC.ref } })), '本人交付已提交（本场 ' + AC.ref + '），待区域销售运营核对');
+    },
+    'ba-scene-exp': function () {
+      var n = seq('EXPA');
+      report(ledger.write(sess(), Core.makeEvent({ id: 'SIM-' + n, sourceSystem: 'SIM-ICA', sourceLine: 'EXPA-' + n, eventType: 'experience', context: ctx(), actorRole: App.session.role, actorPerson: App.session.person, observedAt: stamp(),
+        payload: { taskRef: C.task, activityRef: AC.ref, consentFollowupRef: val('ou-ba-consent') || null, visitorCount: num('ou-ba-visitors'), sampleQty: num('ou-ba-samples'), sampleUnit: val('ou-ba-unit') || null, memberRef: val('ou-ba-member') || null } })), '已记录本场居民选择（不计销售）');
+    },
+    'el-recall': function () {
+      var stage = val('ou-rc-stage'), resp = val('ou-rc-resp'), line = 'RC-' + resp + '-' + (stage === 'onSiteUnaided' ? 'ONSITE' : 'FU'), cur = ledger.current('SIM-RECALL', line, 'recall');
+      var p = { activityRef: AC.ref, respondentRef: resp, stage: stage, plannedAt: val('ou-rc-planned') ? val('ou-rc-planned') + ':00+08:00' : null, actualAt: val('ou-rc-actual') ? val('ou-rc-actual') + ':00+08:00' : null,
+        promptMode: val('ou-rc-actual') ? val('ou-rc-prompt') : null, answeredBy: 'resident', brandAnswer: val('ou-rc-banswer'), statedBrand: val('ou-rc-banswer') === 'named' ? val('ou-rc-brand') || null : null,
+        pointAnswer: val('ou-rc-panswer'), statedPoint: val('ou-rc-panswer') === 'named' ? val('ou-rc-point') || null : null, proofRef: val('ou-rc-proof') || null, status: 'active' };
+      var r = ledger.recallResults(p, ledger.activityOf(AC.ref)); p.brandResult = r.brandResult; p.pointResult = r.pointResult;
+      report(ledger.write(sess(), Core.makeEvent({ id: 'SIM-' + line + '-v' + (cur ? cur.version + 1 : 1), version: cur ? cur.version + 1 : 1, previousRef: cur ? cur.id : null, sourceSystem: 'SIM-RECALL', sourceLine: line, eventType: 'recall', context: ctx(), actorRole: App.session.role, actorPerson: App.session.person, observedAt: p.actualAt || p.plannedAt || stamp(), payload: p })),
+        '已保存反馈 ' + resp + '：品牌 ' + RES[r.brandResult] + '，卖点 ' + RES[r.pointResult]);
+    },
+    'el-verify': function (el) {
+      var p = el.getAttribute('data-p'), v = el.getAttribute('data-v'), line = 'VERA-' + AC.ref + '-' + p, cur = ledger.current('SIM-OPSV', line, 'delivery'), n = seq('VERA');
+      report(ledger.write(sess(), Core.makeEvent({ id: 'SIM-' + n, version: cur ? cur.version + 1 : 1, previousRef: cur ? cur.id : null, sourceSystem: 'SIM-OPSV', sourceLine: line, eventType: 'delivery', context: ctx({ community: null }), actorRole: App.session.role, actorPerson: App.session.person, observedAt: stamp(),
+        evidence: [{ evidenceId: 'SIM-EVID-ACT', sourceSystem: 'SIM-OPSV', reference: line, objectId: line, window: C.period, asOf: stamp(), ownerRole: '区域销售运营', access: 'read', version: '1', verifier: App.session.person }],
+        payload: { taskRef: C.task, personRef: p, orderRef: null, verdict: v, activityRef: AC.ref } })), (v === 'verified' ? '已核验 ' : '已退回 ') + p + ' 的本场交付');
+    },
+    'el-recall-verify': function (el) { recallRevise(el.getAttribute('data-line'), function (p) { if (p.pointAnswer === 'named' && !(p.stage === 'followUp' && !p.actualAt)) p.pointResult = 'recalled'; }, true, '已核验反馈'); },
+    'el-recall-withdraw': function (el) { recallRevise(el.getAttribute('data-line'), function (p) { p.status = 'withdrawn'; }, false, '已撤回反馈（结果改为 UNKNOWN，原版本保留）'); },
+    'el-attr-propose': function () { attrWrite(val('ou-el-attr-key'), 'pending', val('ou-el-attr-proof')); },
+    'el-attr': function (el) { attrWrite(el.getAttribute('data-key'), el.getAttribute('data-v'), null); },
+    'el-open-sale': function () {
+      var cur = ledger.activityOf(AC.ref), n = Core.clone(cur);
+      n.version = cur.version + 1; n.previousRef = cur.id; n.id = 'SIM-ACT-WSC-01-v' + n.version; n.submittedAt = null; n.receivedAt = null; n.payload.sandboxSaleApprovalRef = val('ou-el-appr') || null;
+      report(ledger.write(sess(), n), '本场已引用模拟授权开启现场售卖：' + n.payload.sandboxSaleApprovalRef);
+    },
+    'el-sale': function () {
+      var n = seq('SALE');
+      report(ledger.write(sess(), Core.makeEvent({ id: 'SIM-' + n, sourceSystem: 'SIM-ICA', sourceLine: n, eventType: 'onsiteSale', context: ctx(), actorRole: App.session.role, actorPerson: App.session.person, observedAt: val('ou-el-sold') + ':00+08:00',
+        payload: { activityRef: AC.ref, approvalRef: val('ou-el-appr') || null, tradeLineKey: 'SIM-TX-ONSITE-' + n, amount: num('ou-el-amt'), placeRef: val('ou-el-splace'), soldAt: val('ou-el-sold') + ':00+08:00' } })), '模拟交易已记录（待 POS 原行，不计净销）');
+    },
+    'az-save': function () {
+      var ref = val('ou-az-ref'), cur = ledger.approvalOf(ref), dt = function (id) { return val(id) + ':00+08:00'; };
+      report(ledger.write(sess(), Core.makeEvent({ id: 'SIM-' + ref + '-v' + (cur ? cur.version + 1 : 1), version: cur ? cur.version + 1 : 1, previousRef: cur ? cur.id : null, sourceSystem: 'SIM-AUTHZ', sourceLine: ref, eventType: 'saleApproval', context: ctx({ community: null }), actorRole: App.session.role, actorPerson: App.session.person, observedAt: stamp(),
+        payload: { approvalRef: ref, activityRef: val('ou-az-act'), placeRef: val('ou-az-place'), sku: val('ou-az-sku'), grantedRoles: val('ou-az-roles').split(/[,，]/).map(function (x) { return x.trim(); }).filter(Boolean), source: val('ou-az-src'), issuedAt: dt('ou-az-issued'), validFrom: dt('ou-az-from'), validTo: dt('ou-az-to'), revoked: false } })), '已登记模拟授权 ' + ref);
+    },
+    'az-revoke': function (el) {
+      var cur = ledger.approvalOf(el.getAttribute('data-ref')), n = Core.clone(cur);
+      n.version = cur.version + 1; n.previousRef = cur.id; n.id = cur.id + '-R'; n.submittedAt = null; n.receivedAt = null; n.actorPerson = App.session.person; n.payload.revoked = true;
+      report(ledger.write(sess(), n), '已撤销模拟授权 ' + cur.payload.approvalRef + '（原记录保留）');
+    },
     'ops-verify': function (el) { verdict(el.getAttribute('data-key'), 'verified'); },
     'ops-return': function (el) { verdict(el.getAttribute('data-key'), 'returned'); },
     'fin-save': function () {
@@ -465,6 +591,19 @@
       version: (ledger.current('SIM-OPSV', 'VER-' + key, 'delivery') || { version: 0 }).version + 1, previousRef: (ledger.current('SIM-OPSV', 'VER-' + key, 'delivery') || {}).id || null,
       evidence: v === 'verified' ? [{ evidenceId: 'SIM-EVID-POS', sourceSystem: 'SIM-POS', reference: key, objectId: key, window: C.period, asOf: stamp(), ownerRole: '区域销售运营', access: 'read', version: '1', verifier: App.session.person }] : [],
       payload: { taskRef: C.task, personRef: App.session.person, orderRef: key, verdict: v } })), (v === 'verified' ? '已核对 ' : '已退回补证 ') + key);
+  }
+  function recallRevise(line, mut, verified, okText) {
+    var cur = ledger.current('SIM-RECALL', line, 'recall'), n = Core.clone(cur);
+    n.version = cur.version + 1; n.previousRef = cur.id; n.id = cur.id + '-' + seq('RV'); n.actorRole = App.session.role; n.actorPerson = App.session.person; n.submittedAt = null; n.receivedAt = null;
+    mut(n.payload);
+    n.evidence = verified ? [{ evidenceId: 'SIM-EVID-RECALL', sourceSystem: 'SIM-OPSV', reference: line, objectId: line, window: C.period, asOf: stamp(), ownerRole: '区域销售运营', access: 'read', version: String(n.version), verifier: App.session.person }] : cur.evidence;
+    report(ledger.write(sess(), n), okText + ' ' + line);
+  }
+  function attrWrite(key, state, proof) {
+    var line = 'ATTR-' + AC.ref + '-' + key, cur = ledger.current('SIM-ICA', line, 'attribution'), n = seq('ATTR');
+    report(ledger.write(sess(), Core.makeEvent({ id: 'SIM-' + n, version: cur ? cur.version + 1 : 1, previousRef: cur ? cur.id : null, sourceSystem: 'SIM-ICA', sourceLine: line, eventType: 'attribution', context: ctx(), actorRole: App.session.role, actorPerson: App.session.person, observedAt: stamp(),
+      evidence: state === 'verified' ? [{ evidenceId: 'SIM-EVID-ATTR', sourceSystem: 'SIM-OPSV', reference: key, objectId: key, window: C.period, asOf: stamp(), ownerRole: '区域销售运营', access: 'read', version: '1', verifier: App.session.person }] : [],
+      payload: { activityRef: AC.ref, tradeLineKey: key, proofRef: proof || (cur ? cur.payload.proofRef : '（未填）'), state: state } })), state === 'pending' ? '已提议关联，待区域销售运营核定' : state === 'verified' ? '已核定本场归属 ' + key : '已撤证：本场行转待核（' + key + '）');
   }
   function laborWrite(extra, verified) {
     var cur = ledger.current('SIM-FIN', 'LABOR-WSC', 'cost'), ver = cur ? cur.version + 1 : 1, n = seq('LAB');

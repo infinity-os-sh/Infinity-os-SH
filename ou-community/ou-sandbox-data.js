@@ -37,8 +37,19 @@
     { person: 'SIM-FIN-01', name: '财务核验·占位', role: '财务', city: 'SIM-NJ', scope: '*' },
     { person: 'SIM-M', name: '城市经理·占位', role: '城市经理', city: 'SIM-NJ', scope: 'NJ-C01' },
     { person: 'SIM-TGT-01', name: '目标维护岗·占位', role: '目标维护岗', city: 'SIM-NJ', scope: '*' },
-    { person: 'SIM-BUDGET-SVC', name: '预算端·模拟', role: '预算端', city: 'SIM-NJ', scope: '*' }
+    { person: 'SIM-BUDGET-SVC', name: '预算端·模拟', role: '预算端', city: 'SIM-NJ', scope: '*' },
+    // v1.3 候选：社区体验活动推广组（消体组）负责人；业务授权管理岗（沙箱模拟授权）
+    { person: 'SIM-EL-01', name: '消体负责人·占位', role: '消体负责人', city: 'SIM-NJ', scope: 'NJ-C01' },
+    { person: 'SIM-AUTHZ-01', name: '业务授权管理岗·占位', role: '业务授权管理岗', city: 'SIM-NJ', scope: '*' }
   ];
+
+  // 本场（ASSUMPTION）：目标品牌名与卖点为沙箱占位，可替换
+  var BRANDS = { 'SIM-BRAND-01': '六月鲜' };
+  var ACTIVITY = {
+    ref: 'SIM-ACT-WSC-01', team: '社区体验活动推广组（消体组）', owner: 'SIM-EL-01', brandRef: 'SIM-BRAND-01',
+    theme: '吴所村一碗好面：葱油拌面现场体验', sellingPoint: '零添加防腐剂，鲜味来自酿造（占位卖点）',
+    placeRef: 'SIM-PLACE-WSC-SQ', placeLabel: '吴所村社区广场（占位）', scheduledAt: '2026-12-01T10:00:00+08:00'
+  };
 
   // 授权登记表（与 03 相同）；测试夹具可切到「过期」「限额 100」
   var GRANT_BASE = { id: 'SIM-AUTH', person: 'SIM-M', end: '2026-12-31', cap: 200 };
@@ -96,6 +107,12 @@
       actorRole: '目标维护岗', actorPerson: 'SIM-TGT-01', observedAt: '2026-11-30T09:05:00+08:00',
       payload: { action: '吴所村社区体验（第二位执行人）：O2O 下单引导', assignee: 'SIM-BA-02', resultDue: '2026-12-02T20:00:00+08:00', goalRef: 'SIM-TGT-WSC' }
     }));
+    if (!ledger.current('SIM-ICA', 'L6-WSC-EL', 'task')) ledger.write(s, Core.makeEvent({
+      id: 'SIM-L6-WSC-EL-v1', sourceSystem: 'SIM-ICA', sourceLine: 'L6-WSC-EL', eventType: 'task',
+      context: { city: 'SIM-NJ', community: 'NJ-C01', sku: 'NJ-01', node: 'SIM-WSC', period: 'SIM-D1-D2', task: CTX.task, target: CTX.target },
+      actorRole: '目标维护岗', actorPerson: 'SIM-TGT-01', observedAt: '2026-11-30T09:10:00+08:00',
+      payload: { action: '消体组：吴所村场次 SIM-ACT-WSC-01 接单、设计主题、组织体验并提交交付（本场唯一 A）', assignee: 'SIM-EL-01', resultDue: '2026-12-02T20:00:00+08:00', goalRef: 'SIM-TGT-WSC' }
+    }));
     var t = ledger.current('SIM-TARGET', 'TGT-WSC', 'target');
     if (t && t.version === 1) ledger.write(s, Core.makeEvent({
       id: 'SIM-TGT-WSC-v2', version: 2, previousRef: t.id, sourceSystem: 'SIM-TARGET', sourceLine: 'TGT-WSC', eventType: 'target',
@@ -113,5 +130,6 @@
     payload: { action: 'repeat', basisRefs: [], reason: '旧版建议（无原任务）', nextReview: null, authorityRef: null, state: 'suggested' }
   }];
 
-  return { CTX: CTX, LABELS: LABELS, ROSTER: ROSTER, GRANT_BASE: GRANT_BASE, FIXTURES: FIXTURES, POS_ROWS: POS_ROWS, posEvents: posEvents, seed: seed, LEGACY: LEGACY };
+  LABELS['SIM-ACT-WSC-01'] = '吴所村场次 SIM-ACT-WSC-01'; LABELS['SIM-PLACE-WSC-SQ'] = ACTIVITY.placeLabel; LABELS['SIM-BRAND-01'] = BRANDS['SIM-BRAND-01'];
+  return { BRANDS: BRANDS, ACTIVITY: ACTIVITY, CTX: CTX, LABELS: LABELS, ROSTER: ROSTER, GRANT_BASE: GRANT_BASE, FIXTURES: FIXTURES, POS_ROWS: POS_ROWS, posEvents: posEvents, seed: seed, LEGACY: LEGACY };
 });

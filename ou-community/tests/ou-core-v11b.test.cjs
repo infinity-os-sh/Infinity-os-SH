@@ -93,11 +93,12 @@ const BASIS = ['SIM-EVID-POS', 'SIM-EVID-COST', 'SIM-EVID-BASE'];
 // ── ②-3 多人分别记交付；销售只汇总一次 ──
 {
   const L = fresh();
-  check('V3 同一原任务两位执行人', ['SIM-BA-01', 'SIM-BA-02'], L.assigneesOf(C.task));
+  // v1.3 候选起，消体负责人 SIM-EL-01 也分派在同一原任务（本场唯一 A）；本用例只核两位美顾
+  check('V3 同一原任务两位美顾执行人（另有消体负责人）', ['SIM-BA-01', 'SIM-BA-02', 'SIM-EL-01'], L.assigneesOf(C.task));
   for (const p of ['SIM-BA-01', 'SIM-BA-02']) L.write({ person: p }, ev({ id: 'SIM-DLV-' + p, sourceSystem: 'SIM-ICA', sourceLine: 'DLV-' + p, eventType: 'delivery', actorRole: '美顾', actorPerson: p, payload: { taskRef: C.task, personRef: p, orderRef: 'SIM-TX-NJ-S4', verdict: 'submitted' } }));
   const vp = (p, verdict) => L.write(OPS, ev({ id: 'SIM-VERP-' + p, sourceSystem: 'SIM-OPSV', sourceLine: 'VERP-' + p, eventType: 'delivery', context: Object.assign({}, C, { community: null }), actorRole: '区域销售运营', actorPerson: 'SIM-OPS-01', payload: { taskRef: C.task, personRef: p, orderRef: 'SIM-TX-NJ-S4', verdict } }));
   vp('SIM-BA-01', 'verified'); vp('SIM-BA-02', 'returned');
-  check('V3 两人分别核验：一人通过、一人退回', [['SIM-BA-01', 'verified'], ['SIM-BA-02', 'returned']], L.deliveryView(C.task).map(d => [d.person, d.verdict]));
+  check('V3 两人分别核验：一人通过、一人退回', [['SIM-BA-01', 'verified'], ['SIM-BA-02', 'returned']], L.deliveryView(C.task).filter(d => d.person.indexOf('SIM-BA-') === 0).map(d => [d.person, d.verdict]));
   const p = L.projectPOS();
   check('V3 两人都关联 S4，销售仍只汇总一次', { s4: 700, city: 1800 }, { s4: p.lines.filter(l => l.key === 'SIM-TX-NJ-S4').reduce((a, l) => a + l.amount, 0), city: p.city });
   check('V3 人员交付核验不算订单核对', undefined, L.verifiedLines()['SIM-TX-NJ-S4']);
