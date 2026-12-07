@@ -83,11 +83,23 @@ const BASIS = ['SIM-EVID-POS', 'SIM-EVID-COST', 'SIM-EVID-BASE'];
   L.write(FIN, cost('ALLOC-WSC-C01', 'NJ-C01', 120, 'SHARED-DISPLAY-WSC'));
   L.write(FIN, cost('ALLOC-WSC-C02', 'NJ-C02', 90, 'SHARED-DISPLAY-WSC'));
   const v = L.allocationView('SHARED-DISPLAY-WSC');
-  check('V2 分摊 120＋90，待分摊余额 90，合计＝原费用 300', { total: 300, allocated: { 'NJ-C01': 120, 'NJ-C02': 90 }, unallocated: 90, sum: 300, state: '平衡' }, { total: v.total, allocated: v.allocated, unallocated: v.unallocated, sum: v.allocatedSum + v.unallocated, state: v.state });
-  check('V2 下一档的本小区投入只计分到本小区的 120（共享原费用不重复计入）', 120, L.financeInputs(nxt).cost);
+  // v0.2 签发口径：旧沙箱分摊行无归属依据 → 历史申报／待核，从已核归属剔除；原费用仍计一次
+  check('V2 当前口径：两条旧分摊行列为历史申报／待核，已核归属 0，待归属 300', { total: 300, allocated: {}, unallocated: 300, legacyDeclared: { 'NJ-C01': 120, 'NJ-C02': 90 }, evidenceComplete: false, fullyAllocated: false, state: '平衡（含待核份额）' },
+    { total: v.total, allocated: v.allocated, unallocated: v.unallocated, legacyDeclared: v.legacyDeclared, evidenceComplete: v.evidenceComplete, fullyAllocated: v.fullyAllocated, state: v.state });
+  const lv = L.allocationView('SHARED-DISPLAY-WSC', { basis: 'legacy' });
+  check('V2 旧口径可查：分摊 120＋90，余额 90，合计＝300，并提示口径', { allocated: { 'NJ-C01': 120, 'NJ-C02': 90 }, unallocated: 90, sum: 300, basis: '旧口径（历史申报份额按原沙箱读法计入；证据未核）' }, { allocated: lv.allocated, unallocated: lv.unallocated, sum: lv.allocatedSum + lv.unallocated, basis: lv.basis });
+  check('V2 下一档本小区按旧口径计 120（共享原费用不重复计入），并标出证据状态', { cost: 120, legacy: [{ line: 'ALLOC-WSC-C01', amount: 120, note: '旧口径计入：历史申报份额，归属证据待核' }] }, { cost: L.financeInputs(nxt).cost, legacy: L.financeInputs(nxt).legacyShares });
   check('V2 本档（SIM-D1-D2）投入不受影响', null, L.financeInputs(C).cost);
-  L.write(FIN, cost('ALLOC-WSC-C03', 'NJ-C03', 150, 'SHARED-DISPLAY-WSC'));
-  check('V2 超分摊转待核', { unallocated: -60, state: '超分摊，待核' }, (() => { const w = L.allocationView('SHARED-DISPLAY-WSC'); return { unallocated: w.unallocated, state: w.state }; })());
+  const over = L.write(FIN, cost('ALLOC-WSC-C03', 'NJ-C03', 150, 'SHARED-DISPLAY-WSC'));
+  const after = L.allocationView('SHARED-DISPLAY-WSC');
+  check('V2 超分摊在写入时退回写入方；原费用与已有份额不变', { result: 'REJECTED', reason: '超分摊：SHARED-DISPLAY-WSC 原费用 300，其他份额 210，本份额 150；退回写入方，原费用与上一有效份额不变', claimed: 210, total: 300, c03: undefined },
+    { result: over.result, reason: over.reason, claimed: after.claimedKnownSum, total: after.total, c03: after.shares.find(x => x.line === 'ALLOC-WSC-C03') });
+  // 载入已有异常记录（旧账本里已存的超分摊行）：展示异常，不把超额算入各店
+  const st = JSON.parse(JSON.stringify(L.state));
+  st.events.push(Object.assign(JSON.parse(JSON.stringify(cost('ALLOC-WSC-C03', 'NJ-C03', 150, 'SHARED-DISPLAY-WSC'))), { receivedAt: '2026-12-06T22:59:00+09:00', submittedAt: '2026-12-06T22:59:00+09:00' }));
+  const L2 = Core.createLedger({ load: () => st }, { roster: SB.ROSTER, grants, clock });
+  const w = L2.allocationView('SHARED-DISPLAY-WSC', { basis: 'legacy' });
+  check('V2 载入的旧超分摊异常：显示超分摊待核，各店不计任何份额', { state: '超分摊，待核', allocated: {}, claimed: 360 }, { state: w.state, allocated: w.allocated, claimed: w.claimedKnownSum });
 }
 
 // ── ②-3 多人分别记交付；销售只汇总一次 ──

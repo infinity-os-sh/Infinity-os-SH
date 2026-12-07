@@ -122,6 +122,7 @@
   }
 
   // ── 评估（与交接包 03 的 assess() 同一语义；缺件带责任岗位）───────────
+  var SHARE_LABEL = { confirmed: '已归属', withdrawn: '归属依据已撤，待核', mismatch: '依据与门店／期间不符，待核', noWindow: '依据缺期间，待核', unknown: '金额待核', legacy: '历史申报／待核（旧沙箱分摊行，无归属依据）' };
   function assess(matched, cost, loss, windows, quality) {
     quality = quality || 'ok';
     var bridge = CONFIG.grossBridge * CONFIG.contributionShare;
@@ -250,6 +251,7 @@
         if (event.version !== cur.version + 1 || event.previousRef !== cur.id) return reject('并发：版本已变（当前 v' + cur.version + '）');
       }
       if (o.expectedVersion !== undefined && (cur ? cur.version : 0) !== o.expectedVersion) return reject('并发：版本已变（当前 v' + (cur ? cur.version : 0) + '）');
+      if (event.eventType === 'cost') { var whyAlloc = allocationWriteCheck(event); if (whyAlloc) return reject(whyAlloc); }
       var e = clone(event);
       e.receivedAt = clock();
       if (!e.submittedAt) e.submittedAt = e.receivedAt;
@@ -287,60 +289,143 @@
       var pending = all.filter(function (e) { return e.payload.effectiveAt && T(e.payload.effectiveAt) > now; });
       return { effective: eff[0] || null, pending: pending, versions: all };
     }
-    // 共享费用分摊（v0.2 修订）：原费用只计一次；子份额只作归属，不再派生第二份计数。
-    // 每条份额分别判定：
-    //   confirmed  金额已知，且有效归属依据（已核、对象＝受益门店、期间相符）→ 计入已归属
-    //   withdrawn  曾有有效依据、当前版本已撤 → 待核（金额退回待归属），旧证据可追溯
+    // 共享费用分摊（v0.2 签发口径）：原费用只计一次；子份额只作归属，不再派生第二份计数。
+    // 每条份额分别判定（只有 confirmed 计入已核归属）：
+    //   confirmed  金额已知，且有效归属依据：已核、对象＝受益门店、期间＝份额档期
+    //   withdrawn  曾有依据、当前版本已撤 → 待核（金额退回待归属），旧证据可追溯
     //   mismatch   带了依据，但对象不是该门店或期间不符（默认节点不能自动成为受益对象）→ 待核
-    //   unknown    份额金额未知 → 金额待核（不计入已归属）
-    //   legacy     旧沙箱分摊行（从未带依据）→ 沿用旧读取路径计入已归属，但「归属已核齐」为否
-    // 已归属＋待归属＝原费用；按已知份额判定超分摊。
-    function validBasis(e) {
-      var ref = e.payload.beneficiaryRef || e.context.node || null;
-      return (e.evidence || []).filter(function (v) {
-        return v.access === 'read' && v.verifier && ref && v.objectId === ref && (!v.window || v.window === e.context.period);
+    //   noWindow   依据缺期间 → 待核
+    //   unknown    份额金额未知 → 金额待核
+    //   legacy     旧沙箱分摊行（从未带依据）→ 历史申报／待核；旧口径可另查（allocationView(line, { basis: 'legacy' })）
+    // 已核归属＋待归属余额＝原费用。「已提交份额证据齐」与「原费用已分完」分开给出。
+    function basisCheck(e) {
+      var ref = e.payload.beneficiaryRef || e.context.node || null, ok = [], noWin = false;
+      (e.evidence || []).forEach(function (v) {
+        if (!(v.access === 'read' && v.verifier && ref && v.objectId === ref)) return;
+        if (!v.window) { noWin = true; return; }
+        if (v.window === e.context.period) ok.push(v);
       });
+      return { ok: ok, noWindow: noWin && !ok.length };
     }
     function shareState(e) {
-      var basis = validBasis(e);
+      var b = basisCheck(e), basis = b.ok;
       var hist = st.events.filter(function (x) { return x.eventType === 'cost' && x.sourceSystem === e.sourceSystem && x.sourceLine === e.sourceLine; })
-        .sort(function (a, b) { return a.version - b.version; });
+        .sort(function (a, b2) { return a.version - b2.version; });
       var everHad = hist.some(function (x) { return (x.evidence || []).length > 0; });
       var prevBasis = []; hist.forEach(function (x) { if (x !== e) (x.evidence || []).forEach(function (v) { prevBasis.push(v.evidenceId); }); });
-      var state = e.payload.amount === null || e.payload.amount === undefined ? 'unknown' : basis.length ? 'confirmed' : (e.evidence || []).length ? 'mismatch' : everHad ? 'withdrawn' : 'legacy';
+      var amount = e.payload.amount === undefined ? null : e.payload.amount;
+      var state = amount === null ? 'unknown' : basis.length ? 'confirmed' : b.noWindow ? 'noWindow' : (e.evidence || []).length ? 'mismatch' : everHad ? 'withdrawn' : 'legacy';
       return {
         line: e.payload.costLine, version: e.version, beneficiaryRef: basis.length ? (e.payload.beneficiaryRef || e.context.node) : null,
-        node: e.context.node || null, community: e.context.community || null, amount: e.payload.amount === undefined ? null : e.payload.amount,
-        state: state, label: { confirmed: '已归属', withdrawn: '归属依据已撤，待核', mismatch: '依据与门店／期间不符，待核', unknown: '金额待核', legacy: '旧沙箱分摊行（无归属依据）' }[state],
+        node: e.context.node || null, community: e.context.community || null, period: e.context.period || null, channel: e.context.channel || null,
+        category: e.payload.category || null, purpose: e.payload.purpose || null, payerRef: e.payload.payerRef || null, amount: amount,
+        state: state, label: SHARE_LABEL[state],
         basis: basis.map(function (v) { return v.evidenceId; }), previousBasis: prevBasis,
-        correctionReason: e.payload.correctionReason || (e.version > 1 ? '未填（待补更正原因）' : null),
+        revisionReason: e.payload.revisionReason || (e.version > 1 ? '未填（待补更正原因）' : null),
         versions: hist.map(function (x) { return { version: x.version, id: x.id, amount: x.payload.amount, evidence: (x.evidence || []).map(function (v) { return v.evidenceId; }) }; })
       };
     }
-    function allocationView(costLine) {
+    function allocationView(costLine, opt) {
+      opt = opt || {};
       var orig = latest(function (e) { return e.eventType === 'cost' && e.payload.costLine === costLine && !e.payload.allocationRef; })[0] || null;
       var parts = latest(function (e) { return e.eventType === 'cost' && e.payload.allocationRef === costLine; });
       var shares = parts.map(shareState);
-      var by = {}, byB = {}, sum = 0, claimed = 0, pending = [];
+      var legacyBasis = opt.basis === 'legacy';
+      var by = {}, byB = {}, sum = 0, claimed = 0, pending = [], legacy = {};
       shares.forEach(function (s) {
         if (s.amount !== null) claimed += s.amount;
-        if (s.state === 'confirmed' || s.state === 'legacy') {
+        if (s.state === 'legacy') legacy[s.community || '未指定'] = (legacy[s.community || '未指定'] || 0) + s.amount;
+        var counts = s.state === 'confirmed' || (legacyBasis && s.state === 'legacy');
+        if (counts) {
           var k = s.community || '未指定'; by[k] = (by[k] || 0) + s.amount; sum += s.amount;
           if (s.state === 'confirmed') byB[s.beneficiaryRef] = (byB[s.beneficiaryRef] || 0) + s.amount;
         } else pending.push(s);
       });
       var total = orig ? orig.payload.amount : null;
       if (total === undefined) total = null;
-      var rest = total === null ? null : total - sum;
       var over = total !== null && claimed > total;
-      var complete = total !== null && !over && shares.length > 0 && shares.every(function (s) { return s.state === 'confirmed'; });
+      // 已载入的超分摊异常：展示异常，不把任何份额算入各店
+      if (over) { by = {}; byB = {}; sum = 0; pending = shares.slice(); }
+      var rest = total === null ? null : total - sum;
+      var evidenceComplete = shares.length > 0 && shares.every(function (s) { return s.state === 'confirmed'; });
+      var fullyAllocated = total !== null && !over && rest === 0;
       return {
+        basis: legacyBasis ? '旧口径（历史申报份额按原沙箱读法计入；证据未核）' : '当前经营口径（只计有效归属依据）',
         original: orig, total: total, allocated: by, allocatedSum: sum, unallocated: rest,
-        byBeneficiary: byB, shares: shares, pending: pending, claimedKnownSum: claimed,
-        attributionComplete: complete,
-        balanced: total !== null && rest >= 0 && sum + rest === total,
-        state: total === null ? '原费用缺失，待核' : (over || rest < 0) ? '超分摊，待核' : pending.length ? '平衡（含待核份额）' : '平衡'
+        byBeneficiary: byB, shares: shares, pending: pending, legacyDeclared: legacy, claimedKnownSum: claimed,
+        evidenceComplete: evidenceComplete, fullyAllocated: fullyAllocated,
+        attributionComplete: total !== null && !over && evidenceComplete && fullyAllocated,
+        balanced: total !== null && !over && rest >= 0 && sum + rest === total,
+        state: total === null ? '原费用缺失，待核' : over ? '超分摊，待核' : pending.length ? '平衡（含待核份额）' : '平衡'
       };
+    }
+    // 本档投入读取视图（v0.2）：活动、周边店、区域用同一组数，避免各屏各算。
+    // 区域总额＝本范围原费用（份额行不再计数）；已归属只取有效依据的份额与本场物料凭证；
+    // 原费用的默认门店（context.node）不会被当成该店投入。
+    var PURPOSES = ['进货', '陈列', '动销'];
+    function investmentView(ctx) {
+      var fi = financeInputs(ctx), src = { brand: 0, trade: 0, shopper: 0 }, srcUnknown = [], total = 0, items = [];
+      fi.costs.forEach(function (e) {
+        var c = e.payload.category, a = e.payload.amount;
+        if (a === null || a === undefined) { srcUnknown.push(e.payload.costLine); total = null; return; }
+        if (src[c] === undefined) src[c] = 0;
+        src[c] += a; if (total !== null) total += a;
+      });
+      fi.costs.filter(function (e) { return !e.payload.allocationRef; }).forEach(function (o) {
+        var v = allocationView(o.payload.costLine), over = v.state === '超分摊，待核';
+        v.shares.forEach(function (s) {
+          var retailer = s.payerRef === '零售商';
+          items.push({ kind: 'share', targetType: 'node', targetRef: s.node, channel: s.channel, purpose: PURPOSES.indexOf(s.purpose) >= 0 ? s.purpose : null,
+            category: s.category || o.payload.category, amount: s.amount, line: s.line, parentLine: o.payload.costLine, version: s.version,
+            basis: s.basis, previousBasis: s.previousBasis, revisionReason: s.revisionReason,
+            counted: !over && !retailer && s.state === 'confirmed',
+            state: over ? '超分摊异常，待核' : retailer ? '零售商付款，不计公司投入' : s.label });
+        });
+      });
+      fi.costs.forEach(function (row) {
+        (row.evidence || []).forEach(function (v) {
+          if (v.evidenceId.indexOf('SIM-MAT-') !== 0) return;
+          var extra = row.payload.costLine === v.evidenceId, doc = st.snapshots[v.evidenceId] || null;
+          var amt = extra ? row.payload.amount : (doc && doc.proof && Number.isSafeInteger(doc.proof.amountFen) ? doc.proof.amountFen / 100 : null);
+          var ok = v.access === 'read' && !!v.verifier && v.window === ctx.period && amt !== null;
+          items.push({ kind: 'material', targetType: 'activity', targetRef: v.objectId, channel: null, purpose: '动销', category: row.payload.category,
+            amount: amt, line: v.evidenceId, parentLine: row.payload.costLine, treatment: extra ? '另行发生（独立费用原件）' : '已含在原 ' + row.payload.costLine,
+            basis: [v.evidenceId], counted: ok, state: ok ? '已归属' : '待核' });
+        });
+      });
+      var assigned = items.reduce(function (a, x) { return a + (x.counted ? x.amount : 0); }, 0);
+      return {
+        ctx: { city: ctx.city, community: ctx.community, sku: ctx.sku, period: ctx.period, task: ctx.task },
+        total: total, knownSubtotal: Object.keys(src).reduce(function (a, k) { return a + src[k]; }, 0), bySource: src, sourceUnknown: srcUnknown,
+        assigned: assigned, pending: total === null ? null : total - assigned, items: items,
+        legacyShares: fi.legacyShares,
+        forTarget: function (type, ref, channel) {
+          var mine = items.filter(function (x) {
+            if (x.targetType !== type || x.targetRef !== ref) return false;
+            if (type !== 'node') return true;
+            return x.channel === channel || (!x.channel && channel === '线下');  // 未注明渠道的门店份额只算到店（线下）
+          });
+          var groups = {}; PURPOSES.concat(['用途待核']).forEach(function (p) { groups[p] = []; });
+          mine.forEach(function (x) { groups[x.purpose || '用途待核'].push(x); });
+          return { items: mine, groups: groups, counted: mine.reduce(function (a, x) { return a + (x.counted ? x.amount : 0); }, 0), pending: mine.filter(function (x) { return !x.counted; }) };
+        }
+      };
+    }
+    // 写入检查（份额与原费用修订都走）：已知份额合计不得超过原费用；超出则退回写入方，原费用与上一有效份额不变
+    function allocationWriteCheck(ev) {
+      var p = ev.payload || {};
+      if (p.allocationRef) {
+        var parent = latest(function (e) { return e.eventType === 'cost' && e.payload.costLine === p.allocationRef && !e.payload.allocationRef; })[0];
+        if (!parent || parent.payload.amount === null || parent.payload.amount === undefined || p.amount === null || p.amount === undefined) return null;
+        var others = latest(function (e) { return e.eventType === 'cost' && e.payload.allocationRef === p.allocationRef && !(e.sourceSystem === ev.sourceSystem && e.sourceLine === ev.sourceLine); })
+          .reduce(function (a, e) { return a + (e.payload.amount === null || e.payload.amount === undefined ? 0 : e.payload.amount); }, 0);
+        if (others + p.amount > parent.payload.amount) return '超分摊：' + p.allocationRef + ' 原费用 ' + parent.payload.amount + '，其他份额 ' + others + '，本份额 ' + p.amount + '；退回写入方，原费用与上一有效份额不变';
+      } else if (p.costLine && p.amount !== null && p.amount !== undefined) {
+        var shares = latest(function (e) { return e.eventType === 'cost' && e.payload.allocationRef === p.costLine; })
+          .reduce(function (a, e) { return a + (e.payload.amount === null || e.payload.amount === undefined ? 0 : e.payload.amount); }, 0);
+        if (shares > p.amount) return '超分摊：' + p.costLine + ' 改为 ' + p.amount + ' 低于已提交份额合计 ' + shares + '；退回写入方，原费用与上一有效份额不变';
+      }
+      return null;
     }
 
     // 四账：目标账 / 事件任务账 / 证据验收账 / 价值预算激励账（按原任务与目标双键追溯）
@@ -384,7 +469,9 @@
         if (e.payload.comparison === 'unknown' || e.payload.netSales === null) { if (quality === 'ok') quality = '原件缺失'; return null; }
         return e.payload.netSales;
       });
-      return { costs: costs, shareRows: shareRows, baselines: base, cost: cost, loss: loss, windows: windows, quality: quality, laborPending: laborPending };
+      // 原费用不在本范围、本范围只计份额的行：若为历史申报（无归属依据），标出口径与证据状态
+      var legacyShares = costs.filter(function (e) { return e.payload.allocationRef && shareState(e).state === 'legacy'; }).map(function (e) { return { line: e.payload.costLine, amount: e.payload.amount, note: '旧口径计入：历史申报份额，归属证据待核' }; });
+      return { costs: costs, shareRows: shareRows, legacyShares: legacyShares, baselines: base, cost: cost, loss: loss, windows: windows, quality: quality, laborPending: laborPending };
     }
 
     // 城市经理第一屏：目标、已投、已核结果、建议及依据
@@ -776,7 +863,7 @@
       storeChain: storeChain, staffView: staffView, laborView: laborView, nextCandidate: nextCandidate, investmentAdvice: investmentAdvice,
       activityOf: activityOf, approvalOf: approvalOf, activityView: activityView, purchaseRoutes: purchaseRoutes, recallResults: recallResults, channelNet: channelNet,
       snapshot: function (ref) { return st.snapshots[ref] || null; },
-      tasksOf: tasksOf, assigneesOf: assigneesOf, deliveryView: deliveryView, targetAsOf: targetAsOf, allocationView: allocationView,
+      tasksOf: tasksOf, assigneesOf: assigneesOf, deliveryView: deliveryView, targetAsOf: targetAsOf, allocationView: allocationView, investmentView: investmentView,
       activity: function (ref) { return st.activities[ref] || null; },
       reset: function () { st.events = []; st.conflicts = []; st.audit = []; st.activities = {}; st.snapshots = {}; st.seq = 0; persist(); },
       persist: persist

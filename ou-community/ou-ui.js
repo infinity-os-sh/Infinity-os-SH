@@ -285,10 +285,43 @@
       return '<div class="ou-line" data-person="' + esc(x.person) + '">' + esc(x.person) + ' ' + st + btn + '</div>';
     }).join('') + '</div>');
   }
+  // v0.2：本档费用归属（份额）。份额引用原费用行，只作归属；店别凭证须对象＝受益门店、期间＝本档
+  var SHARE_NODES = [['SIM-WSC', '吴所村社区店'], ['SIM-TEST-STORE-B', '测试乙店（仅测试）'], ['SIM-O2O-HUB', '前置仓（O2O）']];
+  function shareCard() {
+    var shares = [];
+    ['COST-BRAND', 'COST-TRADE', 'COST-SHOPPER'].forEach(function (l) { ledger.allocationView(l).shares.forEach(function (x) { x.parent = l; shares.push(x); }); });
+    var opt = function (arr) { return arr.map(function (x) { return '<option value="' + esc(x[0]) + '">' + esc(x[1]) + '</option>'; }).join(''); };
+    var list = shares.map(function (x) {
+      return '<div class="ou-line" data-share="' + esc(x.line) + '">' + esc(x.line) + ' · ' + esc(x.parent) + ' · ' + esc(L(x.node)) + ' · ' + esc(x.channel || '线下') + ' · ' + esc(x.purpose || '用途待核') + ' · ' + (x.amount === null ? tag('金额待核', 'red') : yuan(x.amount)) + ' · ' + esc(x.label) + ' · v' + x.version +
+        ' <button class="ou-mini ghost" data-act="fin-share-withdraw" data-line="' + esc(x.line) + '">撤回店别证明</button> <button class="ou-mini ghost" data-act="fin-share-unknown" data-line="' + esc(x.line) + '">金额改为未知</button></div>';
+    }).join('');
+    return card('本档费用归属（份额 · 财务核验）',
+      '<div class="ou-row"><label>原费用行<select id="ou-sh-parent">' + opt([['COST-TRADE', 'Trade（COST-TRADE）'], ['COST-BRAND', 'Brand（COST-BRAND）'], ['COST-SHOPPER', 'Shopper（COST-SHOPPER）']]) + '</select></label>' +
+      '<label>受益门店<select id="ou-sh-node">' + opt(SHARE_NODES) + '</select></label></div>' +
+      '<div class="ou-row"><label>渠道<select id="ou-sh-channel">' + opt([['线下', '线下（到店）'], ['O2O', 'O2O']]) + '</select></label>' +
+      '<label>用途<select id="ou-sh-purpose">' + opt([['陈列', '陈列'], ['进货', '进货'], ['动销', '动销']]) + '</select></label></div>' +
+      '<div class="ou-row"><label>份额金额<input id="ou-sh-amount" type="number" value="20"></label>' +
+      '<label>付款方<select id="ou-sh-payer">' + opt([['公司', '公司'], ['零售商', '零售商'], ['其他', '其他'], ['待核', '待核']]) + '</select></label></div>' +
+      '<label>店别凭证编号（对象＝该门店、期间＝本档）<input id="ou-sh-proof" value="SIM-陈列费凭证-WSC-01"></label>' +
+      '<button class="ou-btn" data-act="fin-share-save" id="ou-sh-save">登记份额（核验通过）</button>' +
+      '<div class="ou-note">原费用只计一次；份额只标归属。份额合计超过原费用时写入退回。</div>' +
+      (list || '<div class="ou-empty">尚无份额</div>'));
+  }
+  function shareWrite(line, build) {
+    var cur = ledger.current('SIM-FIN', line, 'cost'), n = seq('SH'), ver = cur ? cur.version + 1 : 1;
+    var x = build(cur);
+    if (!x) return { ok: false, reason: '尚未登记原行' };
+    return ledger.write(sess(), Core.makeEvent({ id: 'SIM-' + line + '-v' + ver + '-' + n, version: ver, previousRef: cur ? cur.id : null, sourceSystem: 'SIM-FIN', sourceLine: line, eventType: 'cost',
+      context: ctx({ node: x.node, channel: x.channel }), actorRole: '财务', actorPerson: App.session.person, observedAt: stamp(), evidence: x.evidence, payload: x.payload }));
+  }
   function allocCard() {
-    var v = ledger.allocationView('SHARED-DISPLAY-WSC');
-    return card('共享陈列费分摊（下一档 SIM-D3-D4）', (v.original ? kv([['原费用', yuan(v.total), 'ou-alloc-total']].concat(Object.keys(v.allocated).map(function (k) { return ['分摊 ' + esc(L(k)), yuan(v.allocated[k])]; })).concat([['待分摊余额', yuan(v.unallocated), 'ou-alloc-rest'], ['分摊合计＋余额', yuan(v.allocatedSum + (v.unallocated || 0)), 'ou-alloc-sum'], ['状态', esc(v.state), 'ou-alloc-state']])) : '<div class="ou-empty">尚未登记</div>') +
-      '<button class="ou-mini ghost" data-act="fin-alloc" id="ou-fin-alloc">登记样例：原费用 300，吴所村 120、NJ-C02 90</button><div class="ou-note">共享原费用不直接计入任何小区；本小区只计分到的份额。下一档样例，不影响本档决定。</div>', ' id="ou-alloc"');
+    var v = ledger.allocationView('SHARED-DISPLAY-WSC'), lv = ledger.allocationView('SHARED-DISPLAY-WSC', { basis: 'legacy' });
+    var legacy = Object.keys(v.legacyDeclared || {}).map(function (k) { return ['历史申报 ' + esc(L(k)), yuan(v.legacyDeclared[k]) + ' ' + tag('待核', 'red')]; });
+    return card('共享陈列费分摊（下一档 SIM-D3-D4）', (v.original ? kv([['原费用', yuan(v.total), 'ou-alloc-total']].concat(Object.keys(v.allocated).map(function (k) { return ['已核分摊 ' + esc(L(k)), yuan(v.allocated[k])]; })).concat(legacy).concat([
+        ['待归属余额（当前经营口径）', yuan(v.unallocated), 'ou-alloc-rest'], ['已核归属＋余额', yuan(v.allocatedSum + (v.unallocated || 0)), 'ou-alloc-sum'], ['状态', esc(v.state), 'ou-alloc-state'],
+        ['已提交份额证据齐／原费用已分完', (v.evidenceComplete ? '是' : '否') + '／' + (v.fullyAllocated ? '是' : '否'), 'ou-alloc-flags'],
+        ['旧口径（历史申报计入）', '分摊 ' + yuan(lv.allocatedSum) + '，余额 ' + yuan(lv.unallocated), 'ou-alloc-legacy']])) : '<div class="ou-empty">尚未登记</div>') +
+      '<button class="ou-mini ghost" data-act="fin-alloc" id="ou-fin-alloc">登记样例：原费用 300，吴所村 120、NJ-C02 90</button><div class="ou-note">共享原费用只计一次；份额只标归属。旧样例的两条分摊行没有归属依据，当前列为历史申报／待核，旧口径另行显示。下一档样例，不影响本档决定。</div>', ' id="ou-alloc"');
   }
   function panelFIN() {
     var cv = view(), fi = cv.finance, a = cv.assessment;
@@ -305,7 +338,7 @@
         ['双基准', a.double, 'ou-double']
       ]) + '<div class="ou-notice ' + (a.notice.indexOf('暂缓') === 0 ? 'amber' : '') + '" id="ou-fin-notice">' + esc(a.notice) + '</div>' + missingList(a)) +
       card('逐项撤证（演示缺件定位）', '<div class="ou-btns"><button class="ou-mini ghost" data-act="fin-drop-cost" id="ou-drop-cost">撤投入原件</button><button class="ou-mini ghost" data-act="fin-drop-loss" id="ou-drop-loss">撤漏损原件</button><button class="ou-mini ghost" data-act="fin-drop-base" id="ou-drop-base">撤可比基准 W2</button><button class="ou-mini" data-act="fin-restore" id="ou-fin-restore">补回原件</button></div><div class="ou-note">撤证写新版本（previousRef 指回原行），历史保留。</div>') +
-      card('原件与版本', costRows + baseRows || '<div class="ou-empty">尚未登记</div>') + allocCard() + laborCard(true) + trailCard() +
+      card('原件与版本', costRows + baseRows || '<div class="ou-empty">尚未登记</div>') + shareCard() + allocCard() + laborCard(true) + trailCard() +
       card('预算回执通道测试', '<button class="ou-mini ghost" data-act="fin-fake-receipt" id="ou-fake-receipt">测试：业务端冒写预算回执</button><div class="ou-note">只有经认证的预算端通道（SIM-BUDGET）能写回执。</div>');
   }
   function adviceItems(adv, id) {
@@ -515,6 +548,22 @@
       var p = el.getAttribute('data-p'), v = el.getAttribute('data-v'), cur = ledger.current('SIM-OPSV', 'VERP-' + p, 'delivery'), n = seq('VERP');
       report(ledger.write(sess(), Core.makeEvent({ id: 'SIM-' + n, version: cur ? cur.version + 1 : 1, previousRef: cur ? cur.id : null, sourceSystem: 'SIM-OPSV', sourceLine: 'VERP-' + p, eventType: 'delivery', context: ctx({ community: null }), actorRole: '区域销售运营', actorPerson: App.session.person, observedAt: stamp(),
         payload: { taskRef: C.task, personRef: p, orderRef: null, verdict: v } })), (v === 'verified' ? '已核验 ' : '已退回 ') + p + ' 的交付');
+    },
+    'fin-share-save': function () {
+      var parent = val('ou-sh-parent'), node = val('ou-sh-node'), ch = val('ou-sh-channel'), purpose = val('ou-sh-purpose'), proof = (val('ou-sh-proof') || '').trim();
+      var line = 'ALLOC-' + node + '-' + ch + '-' + parent;
+      report(shareWrite(line, function (cur) {
+        return { node: node, channel: ch, payload: { costLine: line, category: ({ 'COST-TRADE': 'trade', 'COST-BRAND': 'brand', 'COST-SHOPPER': 'shopper' })[parent], amount: num('ou-sh-amount'), allocationRef: parent, purpose: purpose, payerRef: val('ou-sh-payer'), revisionReason: cur ? '财务重新登记份额' : null },
+          evidence: proof ? [{ evidenceId: proof, sourceSystem: 'SIM-费用原件', reference: proof, objectId: node, window: C.period, asOf: stamp(), ownerRole: '财务', access: 'read', version: '1', verifier: App.session.person }] : [] };
+      }), '份额已登记：' + L(node) + ' · ' + purpose);
+    },
+    'fin-share-withdraw': function (t) {
+      var line = t.dataset.line;
+      report(shareWrite(line, function (cur) { if (!cur) return null; var p = Core.clone(cur.payload); p.revisionReason = '店别证明撤回'; return { node: cur.context.node, channel: cur.context.channel, payload: p, evidence: [] }; }), '已撤回店别证明：' + line + '（金额转待核，原费用不变）');
+    },
+    'fin-share-unknown': function (t) {
+      var line = t.dataset.line;
+      report(shareWrite(line, function (cur) { if (!cur) return null; var p = Core.clone(cur.payload); p.amount = null; p.revisionReason = '份额金额改为待核'; return { node: cur.context.node, channel: cur.context.channel, payload: p, evidence: [] }; }), '份额金额已改为待核：' + line);
     },
     'fin-alloc': function () {
       var nx = { period: 'SIM-D3-D4' }, w = function (line, community, amount, alloc) {

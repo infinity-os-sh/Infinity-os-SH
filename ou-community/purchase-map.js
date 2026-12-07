@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const key = 'ou_ica_community_v1_1';
-  const nodes = { 'SIM-WSC': '吴所村社区店', 'SIM-O2O-HUB': '前置仓' };
+  const nodes = { 'SIM-WSC': '吴所村社区店', 'SIM-O2O-HUB': '前置仓', 'SIM-TEST-STORE-B': '测试乙店（仅测试，无真实门店）' };
   const proposed = [
     { channel: '线下', node: 'SIM-WSC' },
     { channel: 'O2O', node: 'SIM-O2O-HUB' }
@@ -30,7 +30,13 @@
           rows.push({ ...route, effective: 'unknown', status: '待核（尚未登记）' });
         }
       }
-      const signature = JSON.stringify(rows);
+      // v0.2 本档投入：活动、周边店、区域同一组数（只读）
+      const inv = window.WscInvestment && ledger.investmentView ? ledger.investmentView(OUSandbox.CTX) : null;
+      if (inv) {
+        const known = {}; rows.forEach(r => { known[r.channel + '|' + r.node] = true; });
+        WscInvestment.extraNodes(inv, known).forEach(x => rows.push({ ...x, effective: 'unknown', status: '投入记录（不在购买指引）', investmentOnly: true }));
+      }
+      const signature = JSON.stringify(rows) + '|' + (inv ? JSON.stringify([inv.total, inv.assigned, inv.items]) : '');
       if (host.dataset.signature === signature) return;
       const good = rows.filter(r => r.residentReady);
       doc.append(element('strong', '吴所村居民购买指引'), element('p',
@@ -66,7 +72,8 @@
           item.append(element('p', '登记人　' + row.owner + ' · ' + new Date(row.observedAt).toLocaleString('zh-CN', {timeZone:'Asia/Shanghai',hour12:false}) + '（南京）'));
         }
         if (row.proof) item.append(element('p', '渠道登记凭证　' + row.proof));
-        if (!row.residentReady) {
+        if (inv) item.append(WscInvestment.target(inv, 'node', row.node, row.channel));
+        if (!row.residentReady && !row.investmentOnly) {
           const action = row.effective === 'unavailable' ?
             (row.channel === '线下' ? '核查到货、上架，再更新可购状态。' : '按小区地址复查可下单及配送范围，再更新指引。') :
             (row.effective === 'available' ? '补齐下单路径，并用小区地址复核配送。' : '核对购买条件、凭证和有效期。');
@@ -74,6 +81,7 @@
         }
         doc.append(item);
       });
+      if (inv) doc.append(WscInvestment.area(inv, ledger));
       if (host.dataset.purchaseMap === 'channel') {
         const issues = rows.filter(r=>!r.residentReady);
         doc.prepend(element('p', '我的待核或整改触点　' + (issues.map(name).join('、') || '无')));

@@ -168,7 +168,7 @@ with sync_playwright() as p:
         page.locator('#ou-fin-restore').click()
         rec(f'FIN 补回后恢复 {btn}', ('+20', '−20', '¥650', '暂缓追加｜跨线或保本'), fin())
     page.locator('#ou-fin-alloc').click()
-    rec('FIN 共享陈列费：分摊 120＋90，余额 90，合计＝原费用 300', ('¥300', '¥90', '¥300', '平衡'), tuple(text(page, '#ou-alloc-' + k) for k in ['total', 'rest', 'sum', 'state']))
+    rec('FIN 共享陈列费（v0.2 口径）：旧分摊行列历史申报／待核，待归属 300；旧口径仍可查 210／90', ('¥300', '¥300', '¥300', '平衡（含待核份额）', '否／否', '分摊 ¥210，余额 ¥90'), tuple(text(page, '#ou-alloc-' + k) for k in ['total', 'rest', 'sum', 'state', 'flags', 'legacy']))
     rec('FIN 下一档分摊不影响本档净贡献', ('+20', '−20', '¥650', '暂缓追加｜跨线或保本'), fin())
     shot(page, 'iphone_finance_shared_allocation')
     page.locator('#ou-fake-receipt').click()
