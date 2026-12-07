@@ -23,10 +23,16 @@ def shot(page, name, full=False):
     page.screenshot(path=os.path.join(OUT, f'{shots:02d}_{name}.png'), full_page=full)
 
 
-def open_lead(page):
+def open_lead(page, who='SIM-EL-01'):
+    """路上 → 吴所村：用当前沙箱岗位登录打开；登录工号不是 who 时先切换（复用岗位登录会话）。"""
     page.goto(f'{BASE}/{WSC}', wait_until='domcontentloaded')
     page.locator('#openExperienceLead').click()
     expect(page.locator('#experienceLead')).to_be_visible()
+    if page.locator('#leadSwitch').is_visible() and who not in page.locator('#leadIdentity').inner_text():
+        page.locator('#leadSwitch').click()
+    if page.locator('#leadLogin').is_visible():
+        page.locator('#leadLoginId').fill(who); page.locator('#leadLoginGo').click()
+    expect(page.locator('#leadIdentity')).to_contain_text('当前登录 ' + who)
     expect(page.locator('#leadTask')).to_be_visible()
     page.locator('#leadTask > summary').click()
 
@@ -76,31 +82,49 @@ with sync_playwright() as p:
     rec('① 原路上首屏：底部 4 个原 Tab、原今日赚钱条仍在', (4, True), (page.locator('.tabbar .tab').count(), page.locator('#todayEarn').is_visible()))
     shot(page, 'road_original_first_screen')
 
-    # ── ② 路上 → 吴所村 → 接单（消体负责人） ──
-    open_lead(page)
-    rec('② 打开吴所村任务：沙箱工号显示 SIM-EL-01', True, 'SIM-EL-01' in page.locator('#leadIdentity').inner_text())
+    # ── ② 先以区域销售运营登录：看得到任务、不能代接；网关也拒绝代写 ──
+    page.locator('#openExperienceLead').click()
+    rec('② 未登录：要求先用沙箱工号登录', (True, '请先用沙箱工号登录，确认接单人是本人。'), (page.locator('#leadLogin').is_visible(), page.locator('#leadIdentity').inner_text()))
+    page.keyboard.press('Escape')
+    open_lead(page, 'SIM-OPS-01')
+    rec('② 区域销售运营：不能代接（无接单按钮，提示不能代接）', (False, '尚未接单 · 当前 SIM-OPS-01（区域销售运营）不能代接'), (page.locator('#acceptLeadTask').is_visible(), page.locator('#leadReceipt').inner_text()))
+    forced = page.evaluate("""() => { const L=OUCore.createLedger({load:()=>JSON.parse(localStorage.getItem('ou_ica_community_v1_1')),save:v=>localStorage.setItem('ou_ica_community_v1_1',JSON.stringify(v))},{roster:OUSandbox.ROSTER});
+      const A=OUSandbox.ACTIVITY, e=OUCore.makeEvent({id:'FORCED',sourceSystem:'SIM-ICA',sourceLine:'ACT-WSC-01',eventType:'activity',context:Object.assign({},OUSandbox.CTX),actorRole:'区域销售运营',actorPerson:'SIM-OPS-01',observedAt:OUCore.nowIso(),
+      payload:{activityRef:A.ref,ownerPersonRef:'SIM-EL-01',theme:A.theme,brandRef:A.brandRef,sellingPoint:A.sellingPoint,placeRef:A.placeRef,scheduledAt:A.scheduledAt,sandboxSaleApprovalRef:null}});
+      const r=L.write({person:'SIM-OPS-01'},e); return [r.result, r.reason]; }""")
+    rec('② 区域销售运营强行代写接单 → 网关拒绝', ['REJECTED', '登录岗位无此写权限（区域销售运营 不能写 activity）'], forced)
+    shot(page, 'lead_ops_cannot_accept')
+
+    # ── ③ 换消体负责人登录 → 接本人获派的任务 ──
+    open_lead(page, 'SIM-EL-01')
+    rec('③ 当前登录 SIM-EL-01 · 消体负责人', True, page.locator('#leadIdentity').inner_text().startswith('当前登录 SIM-EL-01 · 消体负责人'))
     expect(page.locator('#acceptLeadTask')).to_be_visible()
     shot(page, 'lead_before_accept')
     page.locator('#acceptLeadTask').click()
     expect(page.locator('#leadReceipt')).to_contain_text('已接单')
-    rec('② 接单回执：本人 SIM-EL-01 · 原任务 SIM-L6-WSC', '已接单 · 本人 SIM-EL-01 · SIM-L6-WSC', page.locator('#leadReceipt').inner_text())
+    rec('③ 接单回执：本人 SIM-EL-01 · 原任务 SIM-L6-WSC', '已接单 · 本人 SIM-EL-01 · SIM-L6-WSC', page.locator('#leadReceipt').inner_text())
     act = page.evaluate("JSON.parse(localStorage.getItem('ou_ica_community_v1_1')).events.filter(e=>e.eventType==='activity').map(e=>[e.payload.activityRef,e.payload.ownerPersonRef,e.actorPerson,e.version])")
-    rec('② 账本：活动 SIM-ACT-WSC-01 一条，负责人＝写入人＝SIM-EL-01', [['SIM-ACT-WSC-01', 'SIM-EL-01', 'SIM-EL-01', 1]], act)
+    rec('③ 账本：活动 SIM-ACT-WSC-01 一条，负责人＝写入人＝当前登录 SIM-EL-01', [['SIM-ACT-WSC-01', 'SIM-EL-01', 'SIM-EL-01', 1]], act)
     shot(page, 'lead_accepted')
 
-    # ── ③ 刷新重开：仍在本人名下，不重复接单 ──
+    # ── ④ 刷新重开：仍是当前登录本人、已接单，不重复接单 ──
     page.reload(wait_until='domcontentloaded')
-    open_lead(page)
+    page.locator('#openExperienceLead').click()
+    rec('④ 刷新后登录保持：当前登录 SIM-EL-01，无需再登录', (False, True), (page.locator('#leadLogin').is_visible(), page.locator('#leadIdentity').inner_text().startswith('当前登录 SIM-EL-01')))
+    page.locator('#leadTask > summary').click()
     expect(page.locator('#leadReceipt')).to_contain_text('已接单')
-    rec('③ 刷新后仍为本人已接单；接单按钮隐藏', ('已接单 · 本人 SIM-EL-01 · SIM-L6-WSC', False), (page.locator('#leadReceipt').inner_text(), page.locator('#acceptLeadTask').is_visible()))
-    rec('③ 刷新后活动仍只有 1 条', 1, page.evaluate("JSON.parse(localStorage.getItem('ou_ica_community_v1_1')).events.filter(e=>e.eventType==='activity').length"))
+    rec('④ 刷新后仍为本人已接单；接单按钮隐藏；活动仍 1 条', ('已接单 · 本人 SIM-EL-01 · SIM-L6-WSC', False, 1),
+        (page.locator('#leadReceipt').inner_text(), page.locator('#acceptLeadTask').is_visible(), page.evaluate("JSON.parse(localStorage.getItem('ou_ica_community_v1_1')).events.filter(e=>e.eventType==='activity').length")))
     shot(page, 'lead_after_reload')
 
-    # ── ④ 另一角色核对同一任务的归属（区域销售运营，小区投资入口） ──
+    # ── ④b 换区域销售运营：查到同一负责人，只读、不能代接 ──
+    open_lead(page, 'SIM-OPS-01')
+    rec('④b 区域销售运营：同一负责人 SIM-EL-01，只读、无接单按钮', ('已由负责人接单 · SIM-EL-01 · SIM-L6-WSC · 当前 SIM-OPS-01（区域销售运营）只读', False),
+        (page.locator('#leadReceipt').inner_text(), page.locator('#acceptLeadTask').is_visible()))
+    shot(page, 'lead_ops_sees_owner')
     mod_login(page, 'SIM-OPS-01')
     body = page.locator('body').inner_text()
-    rec('④ 区域销售运营看到同一场次与负责人 SIM-EL-01', (True, True), ('SIM-ACT-WSC-01' in body or '吴所村' in body, 'SIM-EL-01' in body))
-    shot(page, 'ops_sees_owner')
+    rec('④b 小区投资页（同一登录）也显示负责人 SIM-EL-01', True, 'SIM-EL-01' in body)
 
     # ── ⑤ 造数（签发任务书第 1 组）：财务 80／60／40；Trade 中门店陈列 20；本场样品 8 已含 ──
     mod_login(page, 'SIM-FIN-01')
@@ -116,7 +140,7 @@ with sync_playwright() as p:
     rec('⑤ 超分摊在写入时退回，页面给出原因', True, '退回写入方' in page.locator('#ou-msg').inner_text())
     shot(page, 'fin_share_registered_over_rejected')
     # 样品：消体负责人提交实耗 → 运营核对 → 财务选「已含」凭证
-    open_lead(page)
+    open_lead(page, 'SIM-EL-01')
     m = page.locator('#materialEntry')
     m.locator('input[name=line]').fill('SIM-领退存明细-01')
     for k, v in [('issue', '3'), ('returned', '0'), ('balance', '1'), ('loss', '0')]:
@@ -130,7 +154,7 @@ with sync_playwright() as p:
     rec('⑤ 物料凭证已确认（已含在原 Shopper）', True, '费用已确认' in page.locator('body').inner_text())
 
     # ── ⑥ 路上 → 吴所村：活动、周边店、区域同一组数（第 1 组：180／28／152） ──
-    open_lead(page)
+    open_lead(page, 'SIM-EL-01')
     rec('⑥ 活动：动销 ¥8 · Shopper · 已归属（已含在原 COST-SHOPPER）', True, all(x in page.locator('#leadInvestment').inner_text() for x in ['¥8', 'Shopper', '已归属', '已含在原 COST-SHOPPER']))
     shot(page, 'lead_activity_investment')
     host = coverage(page)
