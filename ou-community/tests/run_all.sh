@@ -30,11 +30,12 @@ echo "== 11/12 签发 replay.cjs（续开发包 check/）三例"
 node "$ROOT/ou-community/tests/v02_signed_replay.cjs" "$ROOT" | python3 -I -c "import json,sys;r=[json.loads(l) for l in sys.stdin if l.strip()];assert all(x['passed'] for x in r),r;print('  通过',len(r),'例：'+'／'.join(str(x['actual']['area'])+'/'+str(x['actual']['assigned'])+'/'+str(x['actual']['pending']) for x in r))"
 if [ "${1:-}" = "--e2e" ]; then
   OUT="${2:-/tmp/ou_e2e}"
-  echo "== 12/12 五岗端到端 ＋ 吴所村 v0.2 路上流程（设备仿真）→ $OUT"
+  echo "== 12/12 五岗端到端 ＋ 吴所村 v0.2 路上流程 ＋ 跨标签页换岗（设备仿真）→ $OUT"
   python3 -I -m http.server 8765 --directory "$ROOT" >/tmp/ou_http.log 2>&1 & PID=$!
   trap 'kill $PID 2>/dev/null || true' EXIT; sleep 1
   python3 -I "$ROOT/ou-community/tests/e2e_five_roles.py" http://127.0.0.1:8765 "$OUT"
   python3 -I "$ROOT/ou-community/tests/e2e_wsc_v02.py" http://127.0.0.1:8765 "$OUT/wsc_v02"
+  python3 -I "$ROOT/ou-community/tests/e2e_wsc_two_tabs.py" http://127.0.0.1:8765 "$OUT/wsc_two_tabs"
 else
   echo "== 12/12 端到端：跳过（加 --e2e 运行）"
 fi

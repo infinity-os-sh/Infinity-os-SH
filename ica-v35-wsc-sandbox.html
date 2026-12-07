@@ -314,6 +314,7 @@ body{background:var(--bg);color:var(--txt);font-family:'Noto Sans SC',sans-serif
       <form method="dialog"><button class="btn-ghost" style="padding:7px 10px;border:0;border-radius:6px">返回</button></form>
     </div>
     <p class="t3" id="leadIdentity"></p>
+    <p class="t3" id="leadNotice" role="status" aria-live="polite" style="color:var(--amber)"></p>
     <form id="leadLogin" hidden style="margin:8px 0">
       <label class="t3" for="leadLoginId">岗位登录（与小区投资页同一沙箱工号）</label>
       <div style="display:flex;gap:6px;margin-top:6px">
@@ -1527,6 +1528,11 @@ renderGapAgent();  // 弥补差距块数字引擎算
   }
 
   function update(shouldAccept) {
+    // 写入前再核对：当前登录工号必须仍是弹窗里的工号（另一标签页可能已切换或退出）
+    const now = currentIdentity();
+    if (!now || now.person !== identity.person) {
+      const changed = new Error('IDENTITY_CHANGED'); changed.code = 'IDENTITY_CHANGED'; changed.now = now; throw changed;
+    }
     const scene = OUSandbox.ACTIVITY;
     const ledger = openLedger();
     OUSandbox.seed(OUCore, ledger);
@@ -1581,6 +1587,12 @@ renderGapAgent();  // 弥补差距块数字引擎算
         update(shouldAccept);
       }
     } catch (error) {
+      if (error.code === 'IDENTITY_CHANGED') {
+        // 停止本次写入，按新身份刷新
+        accept.disabled = false;
+        syncIdentity((shouldAccept ? '已停止本次接单：' : '') + (error.now ? '登录工号已变为 ' + error.now.person + '（' + error.now.role + '），已按新身份刷新。' : '已在其他标签页退出登录，请重新登录。'));
+        return;
+      }
       task.hidden = true;
       receipt.textContent = '无法确认接单。' + (error.message || '请检查本机存储后重试。');
     } finally {
@@ -1597,9 +1609,11 @@ renderGapAgent();  // 弥补差距块数字引擎算
     try { person = localStorage.getItem(sessionKey); } catch (e) { person = null; }
     return person && window.OUSandbox ? OUSandbox.ROSTER.find(row => row.person === person) || null : null;
   }
-  function showIdentity() {
+  function showIdentity(keepOpen) {
     const label = document.getElementById('leadIdentity');
-    task.hidden = true; task.open = false; accept.hidden = true; receipt.textContent = '';
+    const wasOpen = task.open;
+    task.hidden = true; task.open = Boolean(keepOpen && wasOpen); accept.hidden = true; receipt.textContent = '';
+    if (!keepOpen) document.getElementById('leadNotice').textContent = '';
     if (!window.OUSandbox || !window.OUCore) { label.textContent = '沙箱岗位未载入，请重新打开。'; return; }
     identity = currentIdentity();
     loginForm.hidden = Boolean(identity); switchBtn.hidden = !identity;
@@ -1617,6 +1631,18 @@ renderGapAgent();  // 弥补差距块数字引擎算
     showIdentity();
   });
   switchBtn.addEventListener('click', () => { localStorage.removeItem(sessionKey); showIdentity(); });
+  // 跨标签页：另一页切换工号或退出后，已打开的弹窗同步当前工号与接单权限（保持任务展开状态）
+  function syncIdentity(note) {
+    if (!dialog.open) return;
+    showIdentity(true);
+    document.getElementById('leadNotice').textContent = note || '';
+  }
+  function checkIdentity() {
+    if (!dialog.open) return;
+    const now = currentIdentity(), was = identity ? identity.person : null, cur = now ? now.person : null;
+    if (was === cur) return;
+    syncIdentity(now ? '登录工号已在其他标签页切换为 ' + now.person + '（' + now.role + '），已按新身份刷新。' : '已在其他标签页退出登录，请重新登录。');
+  }
   document.getElementById('openExperienceLead').addEventListener('click', () => {
     dialog.showModal();
     showIdentity();
@@ -1624,8 +1650,14 @@ renderGapAgent();  // 弥补差距块数字引擎算
   accept.addEventListener('click', () => refresh(true));
   dialog.addEventListener('close', () => { identity = null; });
   window.addEventListener('storage', event => {
-    if (dialog.open && event.key === storageKey) refresh(false);
+    if (!dialog.open) return;
+    if (event.key === sessionKey || event.key === null) { checkIdentity(); return; }
+    if (event.key === storageKey) refresh(false);
   });
+  // Safari 后台标签页的 storage 事件可能延后送达：回到本页时再核对一次
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkIdentity(); });
+  window.addEventListener('focus', checkIdentity);
+  window.addEventListener('pageshow', checkIdentity);
 })();
 </script>
 
