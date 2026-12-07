@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- ICA 小区投资测试页 · 由 ou-community/build_standalone.py 从功能分支提交 d139c5a7dd2136288dd6eb43578393b9eb9374cd 生成；模块脚本与样式已内嵌。沙箱 ASSUMPTION。 -->
+<!-- ICA 小区投资测试页 · 由 ou-community/build_standalone.py 从功能分支提交 b2f23aa7c77f8e573de5e0a3bff02dd0470f4a78 生成；模块脚本与样式已内嵌。沙箱 ASSUMPTION。 -->
 
 <html lang="zh-CN">
 <head>
@@ -343,6 +343,15 @@ body{background:var(--bg);color:var(--txt);font-family:'Noto Sans SC',sans-serif
       <form method="dialog"><button class="btn-ghost" style="padding:7px 10px;border:0;border-radius:6px">返回</button></form>
     </div>
     <p class="t3" id="leadIdentity"></p>
+    <form id="leadLogin" hidden style="margin:8px 0">
+      <label class="t3" for="leadLoginId">岗位登录（与小区投资页同一沙箱工号）</label>
+      <div style="display:flex;gap:6px;margin-top:6px">
+        <input id="leadLoginId" autocomplete="off" placeholder="沙箱工号，如 SIM-EL-01" style="flex:1;min-width:0;background:var(--bg);color:var(--txt);border:1px solid var(--line2);border-radius:8px;padding:9px;font:inherit;font-size:14px">
+        <button id="leadLoginGo" type="submit" class="btn-grab" style="border:0;border-radius:8px;padding:0 14px;font:inherit;font-weight:700">进入</button>
+      </div>
+      <p class="t3" id="leadLoginMsg" role="status"></p>
+    </form>
+    <button id="leadSwitch" type="button" class="btn-ghost" hidden style="border:1px solid var(--line2);border-radius:8px;padding:6px 10px;font:inherit;font-size:12px;margin-bottom:6px">切换工号</button>
     <details id="leadTask" hidden>
       <summary style="padding:12px 0;cursor:pointer"><b>吴所村 · 社区体验活动</b></summary>
       <div class="t3" id="leadAssignment"></div>
@@ -2911,10 +2920,12 @@ renderGapAgent();  // 弥补差距块数字引擎算
     const assignment = ledger.tasksOf(OUSandbox.CTX.task).find(row =>
       row.payload.assignee === identity.person && row.context.community === identity.scope
     );
-    if (!assignment) throw new Error('此工号没有获派吴所村任务。');
-    const context = assignment.context;
+    const context = assignment ? assignment.context : OUSandbox.CTX;
     let activity = ledger.activityOf(scene.ref);
+    const isLead = identity.role === '消体负责人';
+    if (isLead && !assignment) throw new Error('此工号没有获派吴所村任务。');
     if (shouldAccept && !activity) {
+      if (!isLead) throw new Error('当前岗位（' + identity.role + '）不能接单，只能核对。');
       const event = OUCore.makeEvent({
         id: scene.ref + '-v1', sourceSystem: 'SIM-ICA', sourceLine: 'ACT-WSC-01',
         eventType: 'activity', context, actorRole: identity.role, actorPerson: identity.person,
@@ -2928,23 +2939,24 @@ renderGapAgent();  // 弥补差距块数字引擎算
       activity = openLedger().activityOf(scene.ref);
       if (!activity) throw new Error('未读到已保存的回执，请重新打开任务。');
     }
-    if (activity && (activity.payload.ownerPersonRef !== identity.person ||
-        activity.actorPerson !== identity.person || activity.context.task !== context.task)) {
-      throw new Error('原回执与本人任务不一致，请交维护岗核对。');
+    if (activity && (activity.payload.ownerPersonRef !== activity.actorPerson || activity.context.task !== OUSandbox.CTX.task)) {
+      throw new Error('原回执与任务不一致，请交维护岗核对。');
     }
+    const mine = Boolean(activity) && activity.payload.ownerPersonRef === identity.person;
     WscPurchaseMap.refresh();
     task.hidden = false;
     document.getElementById('leadAssignment').textContent = scene.theme + ' · ' + context.task;
-    accept.hidden = Boolean(activity);
+    accept.hidden = Boolean(activity) || !isLead;
     const material = document.getElementById('materialEntry');
     material.replaceChildren();
-    if(activity) WscMaterialHandoff.show(material, identity, () => refresh(false));
+    if(activity && mine) WscMaterialHandoff.show(material, identity, () => refresh(false));
     // v0.2：本场投入（与周边店、区域同一组数）
     const invBox = document.getElementById('leadInvestment');
     invBox.replaceChildren();
     if (activity && window.WscInvestment) invBox.append(WscInvestment.target(openLedger().investmentView(context), 'activity', scene.ref));
-    receipt.textContent = activity ? '已接单 · 本人 ' + activity.payload.ownerPersonRef +
-      ' · ' + activity.context.task : '';
+    receipt.textContent = activity
+      ? (mine ? '已接单 · 本人 ' : '已由负责人接单 · ') + activity.payload.ownerPersonRef + ' · ' + activity.context.task + (mine ? '' : ' · 当前 ' + identity.person + '（' + identity.role + '）只读')
+      : (isLead ? '' : '尚未接单 · 当前 ' + identity.person + '（' + identity.role + '）不能代接');
   }
 
   async function refresh(shouldAccept) {
@@ -2963,23 +2975,38 @@ renderGapAgent();  // 弥补差距块数字引擎算
     }
   }
 
-  document.getElementById('openExperienceLead').addEventListener('click', () => {
-    task.hidden = true;
-    task.open = false;
-    accept.hidden = true;
-    receipt.textContent = '';
-    dialog.showModal();
-    const sandbox = window.OUSandbox;
-    identity = sandbox && sandbox.ROSTER.find(row =>
-      row.role === '消体负责人' && row.person === sandbox.ACTIVITY.owner
-    );
+  // 身份＝当前沙箱岗位登录（与小区投资页共用会话键）；不再固定取活动负责人
+  const sessionKey = 'ou_ica_community_session';
+  const loginForm = document.getElementById('leadLogin');
+  const switchBtn = document.getElementById('leadSwitch');
+  function currentIdentity() {
+    let person = null;
+    try { person = localStorage.getItem(sessionKey); } catch (e) { person = null; }
+    return person && window.OUSandbox ? OUSandbox.ROSTER.find(row => row.person === person) || null : null;
+  }
+  function showIdentity() {
     const label = document.getElementById('leadIdentity');
-    if (!identity || !window.OUCore) {
-      label.textContent = '沙箱岗位未载入，请重新打开。';
-      return;
-    }
-    label.textContent = '沙箱工号 ' + identity.person + ' · ' + sandbox.ACTIVITY.team;
+    task.hidden = true; task.open = false; accept.hidden = true; receipt.textContent = '';
+    if (!window.OUSandbox || !window.OUCore) { label.textContent = '沙箱岗位未载入，请重新打开。'; return; }
+    identity = currentIdentity();
+    loginForm.hidden = Boolean(identity); switchBtn.hidden = !identity;
+    if (!identity) { label.textContent = '请先用沙箱工号登录，确认接单人是本人。'; document.getElementById('leadLoginId').focus(); return; }
+    label.textContent = '当前登录 ' + identity.person + ' · ' + identity.role + (identity.role === '消体负责人' ? ' · ' + OUSandbox.ACTIVITY.team : '');
     refresh(false);
+  }
+  loginForm.addEventListener('submit', event => {
+    event.preventDefault();
+    const id = document.getElementById('leadLoginId').value.trim();
+    const row = window.OUSandbox && OUSandbox.ROSTER.find(r => r.person === id);
+    if (!row) { document.getElementById('leadLoginMsg').textContent = '工号不在沙箱花名册。'; return; }
+    localStorage.setItem(sessionKey, row.person);
+    document.getElementById('leadLoginMsg').textContent = '';
+    showIdentity();
+  });
+  switchBtn.addEventListener('click', () => { localStorage.removeItem(sessionKey); showIdentity(); });
+  document.getElementById('openExperienceLead').addEventListener('click', () => {
+    dialog.showModal();
+    showIdentity();
   });
   accept.addEventListener('click', () => refresh(true));
   dialog.addEventListener('close', () => { identity = null; });
