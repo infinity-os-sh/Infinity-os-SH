@@ -287,15 +287,60 @@
       var pending = all.filter(function (e) { return e.payload.effectiveAt && T(e.payload.effectiveAt) > now; });
       return { effective: eff[0] || null, pending: pending, versions: all };
     }
-    // 共享费用分摊：分摊额合计＋待分摊余额＝原费用；超分摊转待核
+    // 共享费用分摊（v0.2 修订）：原费用只计一次；子份额只作归属，不再派生第二份计数。
+    // 每条份额分别判定：
+    //   confirmed  金额已知，且有效归属依据（已核、对象＝受益门店、期间相符）→ 计入已归属
+    //   withdrawn  曾有有效依据、当前版本已撤 → 待核（金额退回待归属），旧证据可追溯
+    //   mismatch   带了依据，但对象不是该门店或期间不符（默认节点不能自动成为受益对象）→ 待核
+    //   unknown    份额金额未知 → 金额待核（不计入已归属）
+    //   legacy     旧沙箱分摊行（从未带依据）→ 沿用旧读取路径计入已归属，但「归属已核齐」为否
+    // 已归属＋待归属＝原费用；按已知份额判定超分摊。
+    function validBasis(e) {
+      var ref = e.payload.beneficiaryRef || e.context.node || null;
+      return (e.evidence || []).filter(function (v) {
+        return v.access === 'read' && v.verifier && ref && v.objectId === ref && (!v.window || v.window === e.context.period);
+      });
+    }
+    function shareState(e) {
+      var basis = validBasis(e);
+      var hist = st.events.filter(function (x) { return x.eventType === 'cost' && x.sourceSystem === e.sourceSystem && x.sourceLine === e.sourceLine; })
+        .sort(function (a, b) { return a.version - b.version; });
+      var everHad = hist.some(function (x) { return (x.evidence || []).length > 0; });
+      var prevBasis = []; hist.forEach(function (x) { if (x !== e) (x.evidence || []).forEach(function (v) { prevBasis.push(v.evidenceId); }); });
+      var state = e.payload.amount === null || e.payload.amount === undefined ? 'unknown' : basis.length ? 'confirmed' : (e.evidence || []).length ? 'mismatch' : everHad ? 'withdrawn' : 'legacy';
+      return {
+        line: e.payload.costLine, version: e.version, beneficiaryRef: basis.length ? (e.payload.beneficiaryRef || e.context.node) : null,
+        node: e.context.node || null, community: e.context.community || null, amount: e.payload.amount === undefined ? null : e.payload.amount,
+        state: state, label: { confirmed: '已归属', withdrawn: '归属依据已撤，待核', mismatch: '依据与门店／期间不符，待核', unknown: '金额待核', legacy: '旧沙箱分摊行（无归属依据）' }[state],
+        basis: basis.map(function (v) { return v.evidenceId; }), previousBasis: prevBasis,
+        correctionReason: e.payload.correctionReason || (e.version > 1 ? '未填（待补更正原因）' : null),
+        versions: hist.map(function (x) { return { version: x.version, id: x.id, amount: x.payload.amount, evidence: (x.evidence || []).map(function (v) { return v.evidenceId; }) }; })
+      };
+    }
     function allocationView(costLine) {
       var orig = latest(function (e) { return e.eventType === 'cost' && e.payload.costLine === costLine && !e.payload.allocationRef; })[0] || null;
       var parts = latest(function (e) { return e.eventType === 'cost' && e.payload.allocationRef === costLine; });
-      var by = {}, sum = 0;
-      parts.forEach(function (e) { var k = e.context.community || '未指定'; by[k] = (by[k] || 0) + (e.payload.amount || 0); sum += e.payload.amount || 0; });
+      var shares = parts.map(shareState);
+      var by = {}, byB = {}, sum = 0, claimed = 0, pending = [];
+      shares.forEach(function (s) {
+        if (s.amount !== null) claimed += s.amount;
+        if (s.state === 'confirmed' || s.state === 'legacy') {
+          var k = s.community || '未指定'; by[k] = (by[k] || 0) + s.amount; sum += s.amount;
+          if (s.state === 'confirmed') byB[s.beneficiaryRef] = (byB[s.beneficiaryRef] || 0) + s.amount;
+        } else pending.push(s);
+      });
       var total = orig ? orig.payload.amount : null;
+      if (total === undefined) total = null;
       var rest = total === null ? null : total - sum;
-      return { original: orig, total: total, allocated: by, allocatedSum: sum, unallocated: rest, balanced: total !== null && rest >= 0 && sum + rest === total, state: total === null ? '原费用缺失，待核' : rest < 0 ? '超分摊，待核' : '平衡' };
+      var over = total !== null && claimed > total;
+      var complete = total !== null && !over && shares.length > 0 && shares.every(function (s) { return s.state === 'confirmed'; });
+      return {
+        original: orig, total: total, allocated: by, allocatedSum: sum, unallocated: rest,
+        byBeneficiary: byB, shares: shares, pending: pending, claimedKnownSum: claimed,
+        attributionComplete: complete,
+        balanced: total !== null && rest >= 0 && sum + rest === total,
+        state: total === null ? '原费用缺失，待核' : (over || rest < 0) ? '超分摊，待核' : pending.length ? '平衡（含待核份额）' : '平衡'
+      };
     }
 
     // 四账：目标账 / 事件任务账 / 证据验收账 / 价值预算激励账（按原任务与目标双键追溯）
@@ -312,7 +357,12 @@
 
     // 投入 / 漏损 / 可比基准，从财务与运营的最新版本取
     function financeInputs(ctx) {
-      var costs = latest(function (e) { return e.eventType === 'cost' && e.context.task === ctx.task && e.context.period === ctx.period && e.context.community === ctx.community; });
+      var inScope = latest(function (e) { return e.eventType === 'cost' && e.context.task === ctx.task && e.context.period === ctx.period && e.context.community === ctx.community; });
+      // v0.2：原费用只进汇总一次。份额行的原费用本身已在同一范围内计入时，份额只作归属、不再计数；
+      // 原费用不在本范围（跨小区共享、旧沙箱样例）时，本范围仍只计分到的份额（原人工核算口径）。
+      var origInScope = {}; inScope.forEach(function (e) { if (!e.payload.allocationRef) origInScope[e.payload.costLine] = true; });
+      var shareRows = inScope.filter(function (e) { return e.payload.allocationRef && origInScope[e.payload.allocationRef]; });
+      var costs = inScope.filter(function (e) { return shareRows.indexOf(e) < 0; });
       var base = latest(function (e) { return e.eventType === 'baseline' && e.context.task === ctx.task && e.context.period === ctx.period; }).sort(function (a, b) { return a.payload.windowRef < b.payload.windowRef ? -1 : 1; });
       var laborPending = [];
       var cost = costs.length ? costs.reduce(function (a, e) {
@@ -334,7 +384,7 @@
         if (e.payload.comparison === 'unknown' || e.payload.netSales === null) { if (quality === 'ok') quality = '原件缺失'; return null; }
         return e.payload.netSales;
       });
-      return { costs: costs, baselines: base, cost: cost, loss: loss, windows: windows, quality: quality, laborPending: laborPending };
+      return { costs: costs, shareRows: shareRows, baselines: base, cost: cost, loss: loss, windows: windows, quality: quality, laborPending: laborPending };
     }
 
     // 城市经理第一屏：目标、已投、已核结果、建议及依据
