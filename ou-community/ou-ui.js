@@ -101,6 +101,8 @@
       card('落实购买触点',
         '<div class="ou-row"><label>成交渠道<select id="ou-ch-channel"><option>线下</option><option>线上</option><option>O2O</option></select></label>' +
         '<label>履约节点<select id="ou-ch-node"><option value="SIM-WSC">吴所村社区店（门店）</option><option value="SIM-O2O-HUB">O2O 前置仓（占位）</option></select></label></div>' +
+        '<div id="ou-ch-entry-fields" hidden><label>居民下单路径（平台、店铺、商品入口）<input id="ou-ch-entry" maxlength="220" placeholder="平台或小程序 → 店铺 → 商品"></label>' +
+        '<label><input type="checkbox" id="ou-ch-delivery"> 本次用吴所村收货地址核对过该商品可下单、可送达</label></div>' +
         '<label>店主承诺／协议引用<input id="ou-ch-agr" value="SIM-AGR-WSC-01"></label>' +
         '<div class="ou-row"><label>价盘引用<input id="ou-ch-price" value="SIM-PRICE-NJ-01"></label><label>资源兑现凭证<input id="ou-ch-proof" value=""></label></div>' +
         '<div class="ou-row"><label>可购状态<select id="ou-ch-avail"><option value="">（不填）</option><option value="available">可购</option><option value="unavailable">不可购</option><option value="unknown">未知</option></select></label><label>有效至（南京）<input id="ou-ch-valid" type="datetime-local" value=""></label></div>' +
@@ -114,6 +116,16 @@
       card('已落实触点', '<div id="ou-ch-list">' + (rows.map(function (e) {
         return '<div class="ou-line"><b>' + esc(e.context.channel) + '</b> → 履约 ' + esc(L(e.context.node)) + ' · 协议 ' + esc(e.payload.agreementRef || '待补') + ' · 价盘 ' + esc(e.payload.priceLadderRef || '待补') + ' · 兑现 ' + (e.payload.resourceProofRef ? esc(e.payload.resourceProofRef) : tag('待补', 'amber')) + '</div>';
       }).join('') || '<div class="ou-empty">尚未登记</div>') + '</div>');
+  }
+
+  function selectPurchaseEntry() {
+    var box = document.getElementById('ou-ch-entry-fields');
+    if (!box) return;
+    var channel = val('ou-ch-channel'), node = val('ou-ch-node');
+    box.hidden = channel === '线下';
+    var route = ledger.current('SIM-ICA', 'CH-' + channel + '-' + node, 'channel');
+    document.getElementById('ou-ch-entry').value = route && route.payload.purchaseEntry || '';
+    document.getElementById('ou-ch-delivery').checked = false;
   }
 
   // ── ③ 区域销售运营：订单、履约、退款与小区归属 ────────────────────────
@@ -318,7 +330,34 @@
 
   // ── ⑤ 城市经理：城市目标 → 小区 → SKU × 档期 ───────────────────────────
   var ACT = { repeat: '同规模再试', adjust: '调整', stop: '停止', wait: '先补证' };
+  function materialTrace(finance, pending) {
+    var shopper = finance.costs.filter(e => e.payload.category === 'shopper');
+    var docs = [];
+    shopper.forEach(row => row.evidence.forEach(ref => {
+      if (ref.sourceSystem === 'SIM-费用原件') {
+        var doc = ledger.snapshot(ref.evidenceId);
+        if (doc) docs.push(doc);
+      }
+    }));
+    if (pending) docs.push(pending);
+    if (!docs.length) return '';
+    var total = shopper.some(e=>e.payload.amount === null) ? null : shopper.reduce((n,row)=>n+row.payload.amount,0);
+    var body = docs.map(doc => {
+      var result = MaterialTrial.inspect(ledger,C,doc), stock = doc.stock;
+      var status = { included:'已含在原费用', extra:'另行发生', pending:'费用待核' }[result.treatment];
+      return kv([['场次／任务',esc(doc.activity)+' / '+esc(C.task)],
+        ['L5 计划行',doc.plan ? esc(doc.plan.line)+' · '+esc(doc.plan.qty)+esc(doc.plan.unit) : 'UNKNOWN'],
+        ['物料／领退存凭证',esc(doc.item)+' / '+esc(stock.line)],
+        ['领用／退回／留存／损耗', [stock.issue,stock.returned,stock.balance,stock.loss].map(esc).join(' / ')+' '+esc(stock.unit)],
+        ['试吃实耗',esc(result.used)+esc(stock.unit)],['费用处理',status],
+        ['公司承担的物料金额',yuan(result.amount)],['费用凭证行',doc.proof ? esc(doc.proof.line) : 'UNKNOWN'],
+        ['原 Shopper 费用行', 'COST-SHOPPER'],
+        ['本档最终投入',pending?'UNKNOWN（等待财务核对费用原件）':yuan(finance.cost)]]);
+    }).join('');
+    return '<details class="ou-card" id="wsc-material-detail"><summary>Shopper 已登记 '+yuan(total)+' · 查看试吃物料</summary>'+body+'</details>';
+  }
   function panelCM() {
+    var pendingMaterial = ledger.snapshot('SIM-WSC-MATERIAL-PENDING');
     var cv = view(), adv = adviceNow(), a = { notice: adv.notice, gain: adv.gain, line: adv.line }, p = cv.pos;
     var ev = ledger.verifiedEvidence().filter(function (x, i, arr) { return arr.indexOf(x) === i; });
     var grant = grants()[0], sug = adv.action;
@@ -327,12 +366,13 @@
     if (cv.targetPending.length) tgt += '；' + cv.targetPending.map(function (e) { return 'v' + e.version + (e.payload.approvalRef ? ' 已批' : ' 未批') + '，' + esc(e.payload.effectiveAt.slice(0, 10)) + ' 生效（待生效）'; }).join('；');
     var first = card('小区投资 · 第一屏', head + kv([
       ['目标（按查看时点）', tgt, 'ou-cm-target'],
-      ['已投', yuan(cv.finance.cost), 'ou-cm-cost'],
+      [pendingMaterial ? '已登记投入（最终待核）' : '已投', yuan(cv.finance.cost), 'ou-cm-cost'],
       ['已核：目标小区净销', yuan(p.areas.matched || 0), 'ou-cm-matched'], ['其他小区', yuan(p.areas.other || 0)], ['待归属余额', yuan(p.areas.pending || 0), 'ou-cm-pending'], ['城市合计', yuan(p.city), 'ou-cm-city'],
       ['未核订单行', String(cv.unverified.length), 'ou-cm-unverified'],
       ['净贡献（基准 600／700）', signed(a.gain[0]) + '／' + signed(a.gain[1]), 'ou-cm-gain'], ['保本线', a.line === 'UNKNOWN' ? 'UNKNOWN' : yuan(a.line), 'ou-cm-line']
     ]) + '<div class="ou-notice ' + (a.notice.indexOf('暂缓') === 0 ? 'amber' : '') + '" id="ou-cm-notice">建议：' + esc(a.notice) + '</div>' + adviceItems(adv, 'ou-missing') +
       '<div class="ou-note">依据（已核证据）：' + (ev.length ? esc(ev.join('、')) : '无') + '；首屏、候选卡与决定表单引用同一项建议。</div>', ' id="ou-cm-first"');
+    first += materialTrace(cv.finance, pendingMaterial);
     var form = card('下一档决定', '<div class="ou-note" id="ou-cm-suggest">系统建议：' + esc(a.notice) + (sug ? '（对应「' + esc(Core.ACTION_LABEL[sug]) + '」）' : '') + '</div>' +
       '<div class="ou-radio" id="ou-cm-actions">' + Object.keys(ACT).map(function (k) { return '<label><input type="radio" name="ou-act" value="' + k + '"' + (k === (sug || 'wait') ? ' checked' : '') + '> ' + ACT[k] + (k === sug ? ' · 建议' : '') + '</label>'; }).join('') + '</div>' +
       '<label>理由<textarea id="ou-cm-reason" data-suggest="' + esc(sug || '') + '" data-adopt="' + esc(Core.adoptionReason(a.notice)) + '" placeholder="另选动作时，请写本人理由">' + esc(sug ? Core.adoptionReason(a.notice) : '') + '</textarea></label>' +
@@ -399,8 +439,21 @@
         c.el.innerHTML = msgBox() + (s && s.role === '美顾' ? panelBA() : card('小区投资 · 社区体验', '<div class="ou-note">' + (s ? '当前登录岗位「' + esc(s.role) + '」不能在原 ICA 登记社区体验。' : '当前 ICA 登录工号不在小区投资花名册（请用美顾工号，如 SIM-BA-01）。') + '</div><a class="ou-btn ghost" href="ou-community-invest.html">打开小区投资岗位入口</a>'));
       } else {
         c.el.innerHTML = msgBox() + assumption() + body(App.tab);
+        if (App.session && App.tab === 'xm' && ['渠道负责人','城市经理','消体负责人'].includes(App.session.role)) {
+          var routes = document.createElement('section');
+          routes.className = 'wsc-coverage';
+          routes.dataset.purchaseMap = App.session.role === '渠道负责人' ? 'channel' : 'read';
+          c.el.prepend(routes);
+          WscPurchaseMap.refresh();
+        }
+        if(App.session && App.tab==='xm' && ['区域销售运营','财务','城市经理'].includes(App.session.role)) {
+          var form=document.createElement('div');
+          c.el.prepend(form);
+          WscMaterialHandoff.show(form,App.session,()=>location.reload());
+        }
       }
     });
+    selectPurchaseEntry();
     if (App.onRender) App.onRender();
   };
 
@@ -432,6 +485,10 @@
       var ch = val('ou-ch-channel'), node = val('ou-ch-node'), n = seq('CH'), curCh = ledger.current('SIM-ICA', 'CH-' + ch + '-' + node, 'channel');
       report(ledger.write(sess(), Core.makeEvent({ id: 'SIM-' + n, version: curCh ? curCh.version + 1 : 1, previousRef: curCh ? curCh.id : null, sourceSystem: 'SIM-ICA', sourceLine: 'CH-' + ch + '-' + node, eventType: 'channel', context: ctx({ channel: ch, node: node }), actorRole: '渠道负责人', actorPerson: App.session.person, observedAt: stamp(),
         payload: (function () { var p = { nodeRef: node + '/' + ch, agreementRef: val('ou-ch-agr') || null, priceLadderRef: val('ou-ch-price') || null, resourceProofRef: val('ou-ch-proof') || null };
+          if (ch !== '线下') {
+            p.purchaseEntry = val('ou-ch-entry').trim() || null;
+            p.addressChecked = val('ou-ch-avail') === 'available' && document.getElementById('ou-ch-delivery').checked;
+          }
           if (val('ou-ch-avail')) { p.availability = val('ou-ch-avail'); p.validUntil = val('ou-ch-valid') ? val('ou-ch-valid') + ':00+08:00' : null; } return p; })() })), '已登记触点：' + ch + ' → ' + L(node));
     },
     'ops-import': function () {
@@ -629,10 +686,30 @@
       if (!t || !App.session && t.getAttribute('data-act') !== 'logout') return;
       var f = acts[t.getAttribute('data-act')];
       if (!f) return;
-      ev.preventDefault(); f(t); App.render();
+      ev.preventDefault();
+      if (t.dataset.act === 'ch-save') {
+        if (t.disabled) return;
+        t.disabled = true;
+        const saveRoute = function () {
+          const raw = store.get(KEY);
+          if (raw) {
+            const latest = JSON.parse(raw);
+            if (!Array.isArray(latest.events)) throw new Error('账本记录无法读取');
+            Object.assign(ledger.state, latest);
+          }
+          f(t);
+        };
+        const saving = navigator.locks ? navigator.locks.request(KEY, saveRoute) : Promise.resolve().then(saveRoute);
+        saving.catch(function () { say('err', '渠道记录保存失败，请核对本机账本后重试。'); })
+          .finally(function () { App.render(); });
+        return;
+      }
+      f(t); App.render();
     });
     el.addEventListener('change', function (ev) {
-      var t = ev.target; if (!t || t.name !== 'ou-act') return;
+      var t = ev.target;
+      if (t && (t.id === 'ou-ch-channel' || t.id === 'ou-ch-node')) selectPurchaseEntry();
+      if (!t || t.name !== 'ou-act') return;
       var r = root.document.getElementById('ou-cm-reason'), amt = root.document.getElementById('ou-cm-amount');
       if (!r) return;
       var sug = r.getAttribute('data-suggest'), adopt = r.getAttribute('data-adopt');

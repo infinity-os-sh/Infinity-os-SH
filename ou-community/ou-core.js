@@ -621,10 +621,46 @@
     }
     function SB_ROSTER_IDS() { return roster.map(function (r) { return r.person; }); }
 
+    // 查询原渠道事件；不从门店距离或任务奖励推算可购。
+    function purchaseRoutes(context, at) {
+      var time = Date.parse(at || clock());
+      return latest(function (e) {
+        return e.eventType === 'channel' &&
+          ['city', 'community', 'sku', 'period', 'task', 'target'].every(function (key) {
+            return e.context[key] === context[key];
+          });
+      }).map(function (e) {
+        var p = e.payload, until = Date.parse(p.validUntil), observed = Date.parse(e.observedAt);
+        var status = '待核', effective = 'unknown';
+        if (!Number.isFinite(observed) || observed > time) status = '待核（观察时间）';
+        else if (!Number.isFinite(until)) status = '待核（缺有效期）';
+        else if (until <= time) status = '已过期｜请渠道负责人更新';
+        else if (p.availability === 'unavailable') {
+          effective = 'unavailable';
+          status = '不可购｜请渠道负责人更正指引';
+        } else if (p.availability === 'available' && p.resourceProofRef && p.resourceProofRef.trim()) {
+          effective = 'available';
+          status = '可购';
+        } else if (p.availability === 'available') status = '待核（缺兑现凭证）';
+        var entry = typeof p.purchaseEntry === 'string' ? p.purchaseEntry.trim() : '';
+        var residentReady = effective === 'available';
+        if (residentReady && e.context.channel !== '线下') {
+          if (!entry || p.addressChecked !== true) {
+            residentReady = false;
+            status = !entry ? '待补下单入口' : '待核小区配送';
+          }
+        }
+        return { channel: e.context.channel, node: e.context.node, availability: p.availability,
+          purchaseEntry: entry, residentReady: residentReady, addressChecked: p.addressChecked === true,
+          effective: effective, validUntil: p.validUntil, observedAt: e.observedAt,
+          status: status, proof: p.resourceProofRef, owner: e.actorPerson };
+      });
+    }
+
     // 场次视图：唯一 A、状态、各人交付、可购、记忆、居民选择、归属、现场售卖
     function activityView(ref, at) {
       at = at || clock();
-      var act = activityOf(ref), now = Date.parse(at);
+      var act = activityOf(ref);
       var task = act ? act.context.task : null;
       var owner = act ? act.payload.ownerPersonRef : null;
       var dl = latest(function (e) { return e.eventType === 'delivery' && e.payload.activityRef === ref; });
@@ -638,12 +674,7 @@
       var ownerD = people[owner] || null;
       var state = !act ? 'assigned' : !ownerD || !ownerD.submitted ? 'accepted' : ownerD.verdict === 'verified' ? 'verified' : ownerD.verdict === 'returned' ? 'returned' : 'submitted';
       var completed = state === 'verified' && list.every(function (x) { return x.verdict === 'verified'; });
-      // 可购（本场门店节点与 SKU）
-      var avail = act ? latest(function (e) { return e.eventType === 'channel' && e.context.sku === act.context.sku && e.payload.availability !== undefined; }).map(function (e) {
-        var vu = e.payload.validUntil, st = e.payload.availability !== 'available' ? (e.payload.availability === 'unavailable' ? '不可购｜请渠道负责人更正指引' : '未知｜待核')
-          : !vu ? '待核（原记录缺有效期）' : Date.parse(vu) < now ? '已过期｜请渠道负责人更新' : '可购';
-        return { channel: e.context.channel, node: e.context.node, availability: e.payload.availability, validUntil: vu, observedAt: e.observedAt, status: st, proof: e.payload.resourceProofRef };
-      }) : [];
+      var avail = act ? purchaseRoutes(act.context, at) : [];
       // 记忆：当场与复访分列；撤回为 UNKNOWN；核验状态独立
       var rec = latest(function (e) { return e.eventType === 'recall' && e.payload.activityRef === ref; }).map(function (e) {
         var p = e.payload, w = p.status === 'withdrawn';
@@ -743,7 +774,7 @@
       setSnapshot: function (ref, data) { st.snapshots[ref] = data; persist(); },
       draftDecision: draftDecision, decisionHistory: decisionHistory,
       storeChain: storeChain, staffView: staffView, laborView: laborView, nextCandidate: nextCandidate, investmentAdvice: investmentAdvice,
-      activityOf: activityOf, approvalOf: approvalOf, activityView: activityView, recallResults: recallResults, channelNet: channelNet,
+      activityOf: activityOf, approvalOf: approvalOf, activityView: activityView, purchaseRoutes: purchaseRoutes, recallResults: recallResults, channelNet: channelNet,
       snapshot: function (ref) { return st.snapshots[ref] || null; },
       tasksOf: tasksOf, assigneesOf: assigneesOf, deliveryView: deliveryView, targetAsOf: targetAsOf, allocationView: allocationView,
       activity: function (ref) { return st.activities[ref] || null; },

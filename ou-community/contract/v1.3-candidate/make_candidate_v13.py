@@ -46,5 +46,7 @@ for b in c['allOf']:
     if t == 'channel':
         pp['availability'] = {'enum': ['available', 'unavailable', 'unknown']}
         pp['validUntil'] = NDT()
+        # e5dc1063（吴所村第 3 版）：线上触点的居民下单路径与小区地址核对（可选）
+        pp['purchaseEntry'] = NS(); pp['addressChecked'] = {'type': 'boolean'}
 json.dump(c, open(out, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
 print('ok', out)

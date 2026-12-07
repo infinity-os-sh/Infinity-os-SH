@@ -11,7 +11,7 @@
 | 4 | `attribution.payload`：`activityRef`、`tradeLineKey`、`proofRef`、`state`（`pending`／`verified`／`withdrawn`） | 负责人或渠道负责人提议；只有区域销售运营能核定、撤证 |
 | 5 | `saleApproval.payload`：`approvalRef`、`activityRef`、`placeRef`、`sku`、`grantedRoles`、`source`、`issuedAt`、`validFrom`、`validTo`、`revoked` | 业务授权管理岗（沙箱模拟） |
 | 6 | `onsiteSale.payload`：`activityRef`、`approvalRef`、`tradeLineKey`、`amount`、`placeRef`、`soldAt` | 负责人或美顾；逐笔按授权校验 |
-| 7 | 可选字段：`delivery.activityRef`；`experience.visitorCount`、`sampleQty`、`sampleUnit`、`memberRef`；`channel.availability`、`validUntil` | 原岗位 |
+| 7 | 可选字段：`delivery.activityRef`；`experience.visitorCount`、`sampleQty`、`sampleUnit`、`memberRef`；`channel.availability`、`validUntil`；`channel.purchaseEntry`、`addressChecked`（2026-12-07 补登：吴所村第 3 版 e5dc1063 已写入这两个字段） | 原岗位 |
 
 网关规则（沙箱实现；生产须在服务端执行同一套）：
 

@@ -53,6 +53,13 @@ def mod_login(page, login_id, tab=None):
     expect(page.locator('#login')).to_be_hidden()
 
 
+def ch_save(page):
+    """e5dc1063 起渠道保存走 Web Locks（异步）：点保存后等按钮恢复、提示出现。"""
+    before = page.locator('#ou-msg').inner_text() if page.locator('#ou-msg').count() else ''
+    page.locator('#ou-ch-save').click()
+    page.wait_for_function("(b)=>{const m=document.getElementById('ou-msg');const s=document.getElementById('ou-ch-save');return m&&m.textContent!==b&&s&&!s.disabled}", arg=before)
+
+
 def logout(page):
     page.locator('#tab-xp').click()
     page.locator('#ou-logout').click()
@@ -106,8 +113,8 @@ with sync_playwright() as p:
 
     # ── ② 渠道负责人：落实购买触点 ──
     mod_login(page, 'SIM-CH-01')
-    page.locator('#ou-ch-channel').select_option('线下'); page.locator('#ou-ch-node').select_option('SIM-WSC'); page.locator('#ou-ch-save').click()
-    page.locator('#ou-ch-channel').select_option('O2O'); page.locator('#ou-ch-node').select_option('SIM-WSC'); page.locator('#ou-ch-proof').fill('SIM-RES-O2O-01'); page.locator('#ou-ch-save').click()
+    page.locator('#ou-ch-channel').select_option('线下'); page.locator('#ou-ch-node').select_option('SIM-WSC'); ch_save(page)
+    page.locator('#ou-ch-channel').select_option('O2O'); page.locator('#ou-ch-node').select_option('SIM-WSC'); page.locator('#ou-ch-proof').fill('SIM-RES-O2O-01'); ch_save(page)
     chl = text(page, '#ou-ch-list')
     rec('CH 线下与 O2O 触点分别记录成交渠道与履约节点', True, '线下 → 履约 吴所村社区店' in chl and 'O2O → 履约 吴所村社区店' in chl)
     rec('CH 页面没有代录购买入口', 0, page.locator('#ou-ops-import').count())
@@ -353,8 +360,8 @@ with sync_playwright() as p:
     page.locator('#ou-el-accept').click()
     rec('①-1 消体负责人接单（本场唯一 A），现场售卖默认关闭', ('已接单：SIM-ACT-WSC-01（本场唯一 A：SIM-EL-01）', '已接单', '关闭（默认）'), (msg(page), A('state'), A('sale')))
     relogin(page, 'SIM-CH-01')
-    page.locator('#ou-ch-channel').select_option('O2O'); page.locator('#ou-ch-node').select_option('SIM-WSC'); page.locator('#ou-ch-avail').select_option('available'); page.locator('#ou-ch-valid').fill('2026-12-31T23:59'); page.locator('#ou-ch-save').click()
-    page.locator('#ou-ch-channel').select_option('线下'); page.locator('#ou-ch-node').select_option('SIM-WSC'); page.locator('#ou-ch-avail').select_option('available'); page.locator('#ou-ch-valid').fill(''); page.locator('#ou-ch-save').click()
+    page.locator('#ou-ch-channel').select_option('O2O'); page.locator('#ou-ch-node').select_option('SIM-WSC'); page.locator('#ou-ch-avail').select_option('available'); page.locator('#ou-ch-valid').fill('2026-12-31T23:59'); page.locator('#ou-ch-proof').fill('SIM-O2O-LISTING-01'); page.locator('#ou-ch-entry').fill('SIM-平台 → 吴所村社区店 → NJ-01'); page.locator('#ou-ch-delivery').check(); ch_save(page)
+    page.locator('#ou-ch-channel').select_option('线下'); page.locator('#ou-ch-node').select_option('SIM-WSC'); page.locator('#ou-ch-avail').select_option('available'); page.locator('#ou-ch-valid').fill(''); ch_save(page)
     # 美顾：原 ICA → 路上 → 本场
     ica_login(page, 'SIM-BA-01')
     page.locator('#ou-ba-scene-exp').click(); rec('①-2 美顾记录本场居民选择（只体验、不领样、不跟进、不入会）', '已记录本场居民选择（不计销售）', msg(page))
@@ -374,7 +381,7 @@ with sync_playwright() as p:
     page.locator('#ou-el-deliver').click(); rec('①-6 负责人提交本人交付（组织记录）', '本人交付已提交（本场 SIM-ACT-WSC-01），待区域销售运营核对', msg(page))
     selfv = page.evaluate("""() => { const C=OUSandbox.CTX; const e=OUCore.makeEvent({id:'SIM-SELF',sourceSystem:'SIM-OPSV',sourceLine:'VERA-SIM-ACT-WSC-01-SIM-EL-01',eventType:'delivery',context:Object.assign({},C),actorRole:'消体负责人',actorPerson:'SIM-EL-01',payload:{taskRef:C.task,personRef:'SIM-EL-01',orderRef:null,verdict:'verified',activityRef:'SIM-ACT-WSC-01'}}); return OUApp.ledger.write({person:'SIM-EL-01'},e).reason; }""")
     rec('①-7 负责人自验被网关拒绝（页面也无核验按钮）', ('不能核验交付（消体负责人 无核验权；负责人不得自验）', 0), (selfv, page.locator('[data-act="el-verify"]').count()))
-    rec('①-7 可购：O2O 可购；线下缺有效期待核', (True, True), ('O2O → 吴所村社区店（占位门店）：可购' in A('avail'), '线下 → 吴所村社区店（占位门店）：待核（原记录缺有效期）' in A('avail')))
+    rec('①-7 可购：O2O 可购（e5dc1063：须兑现凭证、下单入口、地址核对）；线下缺有效期待核', (True, True), ('O2O → 吴所村社区店（占位门店）：可购' in A('avail'), '线下 → 吴所村社区店（占位门店）：待核（缺有效期）' in A('avail')))
     shot(page, 'iphone_EL1_owner_submitted')
     relogin_mod('SIM-OPS-01')
     for pid in ['SIM-BA-01', 'SIM-EL-01']:
